@@ -82,6 +82,7 @@ The Edge Agent operates as a state machine that manages the lifecycle of firewal
 **Polling Behavior**:
 - Use exponential backoff on consecutive failures (max interval: 300 seconds)
 - Include `If-None-Match` header with last policy_id for conditional requests
+- Continue FQDN resolution in background (independent of policy polling)
 
 ---
 
@@ -150,15 +151,18 @@ The Edge Agent operates as a state machine that manages the lifecycle of firewal
 
 ### 6. Applied
 
-**Description**: New policy has been successfully applied.
+**Description**: New policy has been successfully applied (permanently).
 
 **Entry Conditions**:
 - nftables configuration loaded successfully
 - Rules verified active
+- Either `confirmation_required: false` OR confirmation received
 
 **Actions**:
 - Update local policy_id
 - Store checksum of applied configuration
+- Mark policy as permanent
+- Initialize FQDN resolution loops for any FQDN objects in policy
 - Send success status report
 - Clean up temporary files
 
@@ -169,6 +173,45 @@ The Edge Agent operates as a state machine that manages the lifecycle of firewal
 - Current policy_id
 - Configuration checksum
 - Applied timestamp
+- FQDN resolution state (for dynamic updates)
+
+---
+
+### 6b. Awaiting Confirmation
+
+**Description**: Policy has been applied but requires administrator confirmation before becoming permanent.
+
+**Entry Conditions**:
+- Policy applied successfully
+- `confirmation_required: true` in policy
+- Previous policy backup exists
+
+**Actions**:
+1. Start confirmation timer (countdown from `confirmation_timeout_seconds`)
+2. Send status report with `status: "awaiting_confirmation"`
+3. Continue normal operation (polling, FQDN resolution)
+4. On each polling cycle:
+   - Check for confirmation from Control Plane
+   - Check if timeout expired
+   - Update time remaining
+
+**Transitions**:
+- `CONFIRMED` → **Applied** (permanent)
+- `TIMEOUT` → **Rollback** → **Polling**
+- `NEW_POLICY` → **Validating** (new policy received, cancel confirmation)
+- `MANUAL_ROLLBACK` → **Rollback** → **Polling**
+
+**Timer Behavior**:
+- Timer counts down from `confirmation_timeout_seconds`
+- Agent checks for confirmation on each polling cycle
+- If timeout expires, agent automatically transitions to Rollback
+- Time remaining reported in status reports
+
+**Data Stored**:
+- Current policy_id (temporary)
+- Previous policy_id (for rollback)
+- Confirmation timeout timestamp
+- Backup location
 
 ---
 
@@ -303,6 +346,10 @@ The Edge Agent operates as a state machine that manages the lifecycle of firewal
 [Applying] --success--> [Applied]
 [Applying] --failure--> [Rollback]
 [Applied] --continue--> [Polling]
+[Applied] --confirmation_required--> [Awaiting Confirmation]
+[Awaiting Confirmation] --confirmed--> [Applied]
+[Awaiting Confirmation] --timeout--> [Rollback]
+[Awaiting Confirmation] --new_policy--> [Validating]
 [Rollback] --success--> [Polling]
 [Rollback] --failure--> [Error]
 [Refreshing] --success--> [Polling]
@@ -317,15 +364,64 @@ The Edge Agent operates as a state machine that manages the lifecycle of firewal
 ### Lockout Prevention
 
 Before applying any policy, the agent must verify:
-- At least one rule allows the agent's management IP/port
-- SSH access is maintained (if applicable)
+- At least one rule allows the agent's management IP/port to reach the Control Plane
+- SSH access is maintained (if applicable, based on configured SSH port)
 - Agent's own IP is not blocked
+- Outbound HTTPS (port 443) to Control Plane is allowed
+- Management interface is not blocked
+
+**Lockout Check Algorithm**:
+1. Identify agent's management IP (from network interfaces)
+2. Identify Control Plane IP/domain
+3. Check if any rule allows:
+   - Source: agent's IP
+   - Destination: Control Plane IP
+   - Service: TCP/443 (HTTPS)
+4. If no such rule exists, reject policy with lockout error
+5. If SSH protection enabled, verify SSH port is accessible
+
+**Lockout Error Response**:
+```json
+{
+  "status": "validation_failed",
+  "errors": [{
+    "code": "LOCKOUT_RISK_DETECTED",
+    "message": "Policy would block agent access to Control Plane",
+    "severity": "critical"
+  }]
+}
+```
 
 ### Configuration Backup
 
+**Backup Strategy**:
 - Always backup current configuration before applying new one
-- Keep last 3 backups with timestamps
-- Automatic rollback on application failure
+- Backup location: `/var/lib/netcontrol/backups/` (configurable)
+- Backup format: nftables ruleset export (`nft list ruleset`)
+- Backup naming: `backup_YYYYMMDD_HHMMSS_<policy_id>.nft`
+- Compression: Optional (gzip) to save disk space
+
+**Backup Retention**:
+- Default: Keep last 3 backups
+- Configurable via `backup.retention` setting
+- Old backups automatically cleaned up
+- Backups preserved on rollback (for recovery)
+
+**Backup Triggers**:
+- Before policy change (`backup.on_policy_change: true`)
+- On error before rollback (`backup.on_error: true`)
+- Manual backup via API (future)
+
+**Backup Contents**:
+- Complete nftables ruleset
+- Policy metadata (policy_id, checksum, timestamp)
+- Agent state snapshot
+
+**Backup Recovery**:
+- Automatic: On policy application failure
+- Automatic: On confirmation timeout (if enabled)
+- Manual: Via Control Plane rollback command
+- Emergency: Agent can restore from backup if corrupted
 
 ### Rate Limiting
 
@@ -338,6 +434,27 @@ Before applying any policy, the agent must verify:
 - Agent should be able to re-apply the same policy multiple times safely
 - Policy application should be idempotent (same result every time)
 
+## FQDN Resolution State
+
+FQDN resolution operates as a parallel process independent of the main state machine:
+
+### Resolution Loop
+
+While agent is in **Polling** or **Applied** state:
+1. Periodically resolve FQDN objects (every `ttl_seconds`)
+2. Detect IP changes
+3. Update nftables sets atomically
+4. Log changes and report to Control Plane (via status report)
+
+### Resolution States
+
+- **Resolving**: DNS query in progress
+- **Resolved**: IPs obtained, set updated successfully
+- **Failed**: Resolution failed, retry scheduled
+- **Stale**: No successful resolution for > 24 hours
+
+See [FQDN Resolution](./fqdn-resolution.md) for complete details.
+
 ## Logging Requirements
 
 Each state transition should log:
@@ -347,8 +464,8 @@ Each state transition should log:
 - Relevant data (policy_id, error messages, etc.)
 
 Log levels:
-- **DEBUG**: State transitions, polling attempts
-- **INFO**: Successful policy applications, registrations
-- **WARN**: Validation warnings, network retries
+- **DEBUG**: State transitions, polling attempts, FQDN DNS queries
+- **INFO**: Successful policy applications, registrations, FQDN IP changes
+- **WARN**: Validation warnings, network retries, FQDN resolution failures
 - **ERROR**: Application failures, validation errors
 - **CRITICAL**: Rollback failures, lockout risks

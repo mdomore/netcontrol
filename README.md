@@ -10,6 +10,8 @@ NetControl is designed as a fully multi-tenant system: all objects, rules, agent
 
 For FQDN-based rules, agents periodically resolve the configured domain names and automatically update the underlying nftables sets when DNS entries change. These updates require no user action; each change is logged locally and reported back to the Control Plane for visibility and audit purposes.
 
+NetControl includes comprehensive safety mechanisms: automatic configuration backups before policy changes, lockout prevention to ensure agents never lose connectivity to the Control Plane, and an optional confirmation-based rollback system that automatically reverts changes if not confirmed within a configurable timeout. Administrators can review policy changes through visual diffs before deployment, with full change history tracking for audit and compliance.
+
 ### Key Features
 
 - **Object-Based Management**: Define IP groups and services once, reuse across rules
@@ -17,6 +19,8 @@ For FQDN-based rules, agents periodically resolve the configured domain names an
 - **Multi-Tenant**: Complete isolation between organizations
 - **Dynamic FQDN Handling**: Agents periodically re-resolve FQDNs and update nftables sets automatically, with full logging and reporting
 - **Pull-Based Architecture**: Agents initiate all communication (zero inbound ports)
+- **Safety First**: Lockout prevention, automatic backups, and optional confirmation-based rollback
+- **Change Visibility**: Visual diff of policy changes before deployment, with full change history
 - **nftables Support**: Native support for modern Linux firewall
 
 ## Architecture
@@ -32,10 +36,25 @@ See the [Architecture Documentation](./architecture/README.md) for detailed spec
 
 All architectural specifications are located in the [`architecture/`](./architecture/) directory:
 
+### Core Specifications
 - **[JSON Payload Contract](./architecture/json-payload-contract.md)** - Configuration data structure
 - **[REST API Specification](./architecture/rest-api-specification.md)** - Complete API endpoints
 - **[Agent State Machine](./architecture/agent-state-machine.md)** - Agent behavior and lifecycle
 - **[Handshake & Security](./architecture/handshake-security.md)** - Authentication and security protocol
+
+### Features
+- **[FQDN Resolution](./architecture/fqdn-resolution.md)** - Dynamic DNS resolution and nftables set updates
+- **[Policy Confirmation and Rollback](./architecture/policy-confirmation-rollback.md)** - Optional confirmation mechanism with automatic rollback
+- **[Policy Diff and Change Tracking](./architecture/policy-diff-tracking.md)** - Change visualization and diff generation
+
+### Operations
+- **[Error Handling](./architecture/error-handling.md)** - Error codes, recovery procedures, and troubleshooting
+- **[Configuration Reference](./architecture/configuration-reference.md)** - Technical reference for all configuration options
+- **[Agent Configuration Management](./architecture/agent-configuration-management.md)** - How admins create and manage agent configuration files
+- **[Deployment Guide](./architecture/deployment.md)** - Deployment instructions for Control Plane and Agents
+- **[Data Model](./architecture/data-model.md)** - Database schema and data structures
+
+See the [Architecture Documentation Index](./architecture/README.md) for a complete overview.
 
 ## Project Status
 

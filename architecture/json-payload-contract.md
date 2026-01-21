@@ -20,6 +20,8 @@ The main payload sent from Control Plane to Agent containing the complete firewa
   "organization_id": "uuid",
   "agent_id": "uuid",
   "agent_groups": ["string"],
+  "confirmation_required": "boolean",
+  "confirmation_timeout_seconds": "integer",
   "default_policy": {
     "input": "accept|drop|reject",
     "forward": "accept|drop|reject",
@@ -41,6 +43,17 @@ The main payload sent from Control Plane to Agent containing the complete firewa
         "name": "string",
         "protocol": "tcp|udp|icmp|all",
         "ports": ["integer|range"],
+        "description": "string"
+      }
+    ],
+    "fqdn": [
+      {
+        "id": "string",
+        "name": "string",
+        "domains": ["string"],
+        "resolve_ipv4": "boolean",
+        "resolve_ipv6": "boolean",
+        "ttl_seconds": "integer",
         "description": "string"
       }
     ]
@@ -96,6 +109,8 @@ The main payload sent from Control Plane to Agent containing the complete firewa
 - **organization_id**: UUID of the organization (multi-tenant isolation)
 - **agent_id**: UUID of the requesting agent
 - **agent_groups**: Array of group names this agent belongs to
+- **confirmation_required**: Whether this policy requires administrator confirmation (default: false)
+- **confirmation_timeout_seconds**: Time in seconds to wait for confirmation before auto-rollback (default: 300, min: 60, max: 3600)
 - **default_policy**: Default action for each chain when no rule matches
 
 #### Network Objects
@@ -116,6 +131,18 @@ The main payload sent from Control Plane to Agent containing the complete firewa
 - **protocol**: Network protocol
 - **ports**: Array of port numbers or ranges (e.g., [80, 443] or ["8080-8090"])
 - **description**: Optional description
+
+#### FQDN Objects
+
+- **id**: Unique identifier (e.g., "cdn_servers")
+- **name**: Human-readable name
+- **domains**: Array of FQDNs to resolve (e.g., ["cdn.example.com", "api.example.com"])
+- **resolve_ipv4**: Whether to resolve IPv4 addresses (default: true)
+- **resolve_ipv6**: Whether to resolve IPv6 addresses (default: false)
+- **ttl_seconds**: Minimum time between resolution attempts in seconds (default: 300)
+- **description**: Optional description
+
+**Note**: FQDN objects are resolved dynamically by agents. See [FQDN Resolution](./fqdn-resolution.md) for details.
 
 #### Rules
 
@@ -170,7 +197,22 @@ Payload sent from Agent to Control Plane reporting execution status.
     "rules_applied": "integer",
     "rules_failed": "integer",
     "execution_time_ms": "integer"
-  }
+  },
+  "confirmation": {
+    "required": "boolean",
+    "status": "awaiting_confirmation|confirmed|rolled_back|none",
+    "timeout_at": "ISO8601",
+    "time_remaining_seconds": "integer"
+  },
+  "fqdn_updates": [
+    {
+      "object_id": "string",
+      "timestamp": "ISO8601",
+      "added": ["string"],
+      "removed": ["string"],
+      "current_count": "integer"
+    }
+  ]
 }
 ```
 
@@ -185,6 +227,12 @@ Payload sent from Agent to Control Plane reporting execution status.
 - **kernel_version**: Linux kernel version
 - **errors**: Array of errors/warnings encountered
 - **metrics**: Performance and statistics
+- **confirmation**: Confirmation status (if policy requires confirmation)
+  - **required**: Whether confirmation is required
+  - **status**: Current confirmation status
+  - **timeout_at**: When confirmation timeout expires
+  - **time_remaining_seconds**: Seconds remaining before auto-rollback
+- **fqdn_updates**: Array of FQDN resolution changes (if any occurred since last report)
 
 ## Registration Payload
 

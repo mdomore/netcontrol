@@ -263,6 +263,43 @@ Delete group.
 
 ---
 
+### Group Configuration
+
+Per-group configuration that applies to all agents in the group.
+
+**Endpoint**: `GET /api/organizations/{org_id}/groups/{group_id}/config`
+
+Get configuration overrides applied to agents in this group.
+
+**Response**:
+```json
+{
+  "polling_interval": "integer",
+  "log_level": "debug|info|warn|error|critical",
+  "fqdn_default_ttl": "integer"
+}
+```
+
+**Endpoint**: `PUT /api/organizations/{org_id}/groups/{group_id}/config`
+
+Set configuration defaults for all agents in the group.
+
+**Request Body**:
+```json
+{
+  "polling_interval": "integer",
+  "log_level": "debug|info|warn|error|critical",
+  "fqdn_default_ttl": "integer"
+}
+```
+
+**Status Codes**:
+- `200 OK`: Configuration updated
+- `400 Bad Request`: Invalid configuration
+- `404 Not Found`: Group not found
+
+---
+
 ### Agents
 
 **Endpoint**: `GET /api/organizations/{org_id}/agents`
@@ -291,6 +328,53 @@ Assign agent to groups.
 **Endpoint**: `DELETE /api/organizations/{org_id}/agents/{agent_id}`
 
 Unregister an agent.
+
+---
+
+### Agent Configuration
+
+Per-agent configuration managed from the Control Plane.
+
+**Endpoint**: `GET /api/organizations/{org_id}/agents/{agent_id}/config`
+
+Get effective configuration for a specific agent (including overrides).
+
+**Response**:
+```json
+{
+  "polling_interval": "integer",
+  "log_level": "debug|info|warn|error|critical",
+  "fqdn_default_ttl": "integer",
+  "features": {
+    "fqdn_resolution": "boolean",
+    "nat_support": "boolean",
+    "ipv6_support": "boolean"
+  }
+}
+```
+
+**Endpoint**: `PUT /api/organizations/{org_id}/agents/{agent_id}/config`
+
+Set or override configuration for a specific agent.
+
+**Request Body**:
+```json
+{
+  "polling_interval": "integer",
+  "log_level": "debug|info|warn|error|critical",
+  "fqdn_default_ttl": "integer",
+  "features": {
+    "fqdn_resolution": "boolean",
+    "nat_support": "boolean",
+    "ipv6_support": "boolean"
+  }
+}
+```
+
+**Status Codes**:
+- `200 OK`: Configuration updated
+- `400 Bad Request`: Invalid configuration
+- `404 Not Found`: Agent not found
 
 ---
 
@@ -403,6 +487,133 @@ Update a rule.
 **Endpoint**: `DELETE /api/organizations/{org_id}/groups/{group_id}/rules/{rule_id}`
 
 Delete a rule.
+
+---
+
+### Policy Confirmation
+
+**Endpoint**: `POST /api/organizations/{org_id}/policies/{policy_id}/confirm`
+
+Confirm that a policy is working correctly (for confirmation-required policies).
+
+**Request Body**:
+```json
+{
+  "agent_ids": ["uuid"],  // Optional: specific agents, or all if empty
+  "comment": "string"     // Optional: reason for confirmation
+}
+```
+
+**Response**:
+```json
+{
+  "confirmed": true,
+  "agents_confirmed": ["uuid"],
+  "timestamp": "ISO8601"
+}
+```
+
+**Status Codes**:
+- `200 OK`: Policy confirmed
+- `400 Bad Request`: Policy not in awaiting confirmation state
+- `404 Not Found`: Policy not found
+
+**Endpoint**: `POST /api/organizations/{org_id}/policies/{policy_id}/rollback`
+
+Manually trigger rollback of a policy (before timeout).
+
+**Request Body**:
+```json
+{
+  "agent_ids": ["uuid"],  // Optional: specific agents
+  "reason": "string"      // Reason for rollback
+}
+```
+
+**Response**:
+```json
+{
+  "rolled_back": true,
+  "agents_rolled_back": ["uuid"],
+  "timestamp": "ISO8601"
+}
+```
+
+**Endpoint**: `GET /api/organizations/{org_id}/policies/{policy_id}/confirmation-status`
+
+Get confirmation status for a policy.
+
+**Response**:
+```json
+{
+  "policy_id": "string",
+  "confirmation_required": true,
+  "timeout_seconds": 300,
+  "created_at": "ISO8601",
+  "expires_at": "ISO8601",
+  "agents": [
+    {
+      "agent_id": "uuid",
+      "hostname": "string",
+      "status": "awaiting_confirmation|confirmed|rolled_back",
+      "applied_at": "ISO8601",
+      "timeout_at": "ISO8601"
+    }
+  ]
+}
+```
+
+---
+
+### Policy Diffs
+
+**Endpoint**: `GET /api/organizations/{org_id}/groups/{group_id}/policies/{policy_id}/diff`
+
+Get the diff for a policy showing what changed.
+
+**Query Parameters**:
+- `compare_with` (optional): Policy ID to compare with (default: current active policy)
+
+**Response**: See [Policy Diff and Change Tracking](./policy-diff-tracking.md) for structure.
+
+**Endpoint**: `POST /api/organizations/{org_id}/groups/{group_id}/rules/preview`
+
+Preview changes that would be made by a policy update.
+
+**Request Body**:
+```json
+{
+  "rules": [ ... ]
+}
+```
+
+**Response**: Diff JSON showing what would change.
+
+**Endpoint**: `GET /api/organizations/{org_id}/groups/{group_id}/changes`
+
+Get history of all changes to a group's policies.
+
+**Query Parameters**:
+- `limit` (optional): Number of changes to return (default: 50)
+- `since` (optional): ISO8601 timestamp to get changes since
+
+**Response**:
+```json
+{
+  "changes": [
+    {
+      "policy_id": "string",
+      "previous_policy_id": "string",
+      "created_at": "ISO8601",
+      "created_by": { ... },
+      "summary": { ... },
+      "confirmed": true,
+      "confirmed_at": "ISO8601"
+    }
+  ],
+  "total": 150
+}
+```
 
 ---
 
