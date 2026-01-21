@@ -25,8 +25,9 @@ This directory contains the core architectural specifications for the NetControl
 - **[Agent Configuration Management](./agent-configuration-management.md)** - How admins create and manage agent configuration files
 - **[Deployment Guide](./deployment.md)** - Deployment instructions for Control Plane and Agents
 
-### Future Features
+### Planning
 
+- **[MVP Scope](./mvp-scope.md)** - Minimum Viable Product definition, what's in v1.0 and what's deferred
 - **[Future Features and Ideas](./future-features.md)** - Roadmap, potential enhancements, and ideas for future development
 
 ## Overview

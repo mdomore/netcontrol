@@ -173,6 +173,49 @@ firewall:
 
 ---
 
+## Visual Rules Explorer Editor
+
+### Overview
+
+A visual explorer editor for rules that displays firewall rules as interactive diagrams. This feature would provide a graphical representation of network policies, making it easier to understand complex rule relationships and dependencies.
+
+### Features
+
+#### Diagram Visualization
+
+- **Rule Diagrams**: Display rules as diagrams with groups representing:
+  - **Source**: Source network objects, hosts, or FQDNs
+  - **Destination**: Destination network objects, hosts, or FQDNs
+  - **Ports**: Service objects and port ranges
+  - **Links**: Visual connections between source, destination, and ports showing rule relationships
+
+#### Resource Expansion
+
+- **Expandable Resources**: Each resource (host, network object, FQDN, etc.) can be expanded to reveal underlying resources
+- **Hierarchical View**: Navigate through nested resource structures (e.g., expand a network object to see individual hosts)
+
+#### Host-Centric View
+
+- **Host Selection**: Select a specific host to view all attached rules
+- **Rule Display**: All rules affecting the selected host are displayed in a unified view
+- **Alternative Perspectives**: View rules from different angles (by host, by network, by service)
+
+### Use Cases
+
+- **Rule Auditing**: Visually verify rule relationships and identify potential conflicts
+- **Policy Understanding**: Quickly understand complex policy structures
+- **Troubleshooting**: Identify which rules affect a specific host or service
+- **Documentation**: Generate visual documentation of network policies
+
+### Implementation Notes
+
+- This is a long-term future feature
+- Would likely require a web-based UI component
+- Could integrate with existing REST API for rule data
+- May use graph visualization libraries (e.g., D3.js, Cytoscape.js, or similar)
+
+---
+
 ## Additional Future Features
 
 _More ideas will be added here as they are identified._
