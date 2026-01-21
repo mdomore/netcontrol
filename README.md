@@ -4,7 +4,7 @@ A distributed firewall management system for Linux infrastructure, providing cen
 
 ## Overview
 
-NetControl enables network engineers to manage firewall rules across large Linux server fleets using a centralized Control Plane and lightweight Edge Agents. Policies are defined using network and service objects, then automatically applied to agent groups.
+NetControl enables network engineers to manage firewall rules across large Linux server fleets using a centralized Control Plane and lightweight Edge Agents. Policies are defined using network and service objects, then automatically applied to individual agents or agent groups. Objects can represent IP addresses, IP ranges, service ports, or port ranges. Agents can also use nftables sets to support FQDN-based filtering.
 
 ### Key Features
 
