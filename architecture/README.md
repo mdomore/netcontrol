@@ -25,6 +25,10 @@ This directory contains the core architectural specifications for the NetControl
 - **[Agent Configuration Management](./agent-configuration-management.md)** - How admins create and manage agent configuration files
 - **[Deployment Guide](./deployment.md)** - Deployment instructions for Control Plane and Agents
 
+### Future Features
+
+- **[Future Features and Ideas](./future-features.md)** - Roadmap, potential enhancements, and ideas for future development
+
 ## Overview
 
 NetControl is a distributed firewall management system that provides centralized control of nftables policies across Linux infrastructure.

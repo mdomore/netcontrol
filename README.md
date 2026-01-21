@@ -54,6 +54,9 @@ All architectural specifications are located in the [`architecture/`](./architec
 - **[Deployment Guide](./architecture/deployment.md)** - Deployment instructions for Control Plane and Agents
 - **[Data Model](./architecture/data-model.md)** - Database schema and data structures
 
+### Future Development
+- **[Future Features and Ideas](./architecture/future-features.md)** - Roadmap, potential enhancements, and ideas for future development
+
 See the [Architecture Documentation Index](./architecture/README.md) for a complete overview.
 
 ## Project Status
