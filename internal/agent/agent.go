@@ -149,9 +149,13 @@ func runPollCycle(ctx context.Context, cfg Config, state *registrationState) err
 		return fmt.Errorf("status report failed: %w", err)
 	}
 
-	state.LastPolicyID = policy.PolicyID
-	if err := saveState(cfg.StateFile, *state); err != nil {
-		log.Printf("warning: failed to persist state after policy cycle: %v", err)
+	if report.Status == "success" {
+		state.LastPolicyID = policy.PolicyID
+		if err := saveState(cfg.StateFile, *state); err != nil {
+			log.Printf("warning: failed to persist state after policy cycle: %v", err)
+		}
+	} else {
+		return fmt.Errorf("policy processing failed: %s", summarizeErrors(report.Errors))
 	}
 	log.Printf("policy processed policy_id=%s status=%s", report.PolicyID, report.Status)
 	return nil
@@ -237,6 +241,33 @@ func hasErrorSeverity(items []shared.StatusError) bool {
 		}
 	}
 	return false
+}
+
+func summarizeErrors(items []shared.StatusError) string {
+	if len(items) == 0 {
+		return "unknown error"
+	}
+
+	parts := make([]string, 0, len(items))
+	for _, item := range items {
+		code := strings.TrimSpace(item.Code)
+		msg := strings.TrimSpace(item.Message)
+		if code != "" && msg != "" {
+			parts = append(parts, code+": "+msg)
+			continue
+		}
+		if msg != "" {
+			parts = append(parts, msg)
+			continue
+		}
+		if code != "" {
+			parts = append(parts, code)
+		}
+	}
+	if len(parts) == 0 {
+		return "unknown error"
+	}
+	return strings.Join(parts, " | ")
 }
 
 func register(ctx context.Context, cfg Config) (registrationState, error) {
