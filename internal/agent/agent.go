@@ -296,26 +296,58 @@ func sendStatus(ctx context.Context, cfg Config, accessToken string, report shar
 }
 
 func renderNftablesPolicy(policy shared.Policy) string {
-	lines := []string{
-		"table inet netcontrol {",
-		fmt.Sprintf("  chain input { type filter hook input priority 0; policy %s; }", policy.DefaultPolicy.Input),
-		fmt.Sprintf("  chain forward { type filter hook forward priority 0; policy %s; }", policy.DefaultPolicy.Forward),
-		fmt.Sprintf("  chain output { type filter hook output priority 0; policy %s; }", policy.DefaultPolicy.Output),
+	rulesByChain := map[string][]shared.Rule{
+		"input":   {},
+		"forward": {},
+		"output":  {},
 	}
-
 	for _, rule := range policy.Rules {
-		if strings.TrimSpace(rule.Chain) == "" {
+		chain := strings.ToLower(strings.TrimSpace(rule.Chain))
+		if _, ok := rulesByChain[chain]; !ok {
 			continue
 		}
-		// POC translator: keep rule format simple and explicit.
+		rulesByChain[chain] = append(rulesByChain[chain], rule)
+	}
+
+	lines := []string{
+		"table inet netcontrol {",
+		renderChain("input", policy.DefaultPolicy.Input, rulesByChain["input"]),
+		renderChain("forward", policy.DefaultPolicy.Forward, rulesByChain["forward"]),
+		renderChain("output", policy.DefaultPolicy.Output, rulesByChain["output"]),
+		"}",
+	}
+	return strings.Join(lines, "\n")
+}
+
+func renderChain(chainName, policyAction string, rules []shared.Rule) string {
+	var hook string
+	switch chainName {
+	case "input":
+		hook = "input"
+	case "forward":
+		hook = "forward"
+	default:
+		hook = "output"
+	}
+
+	lines := []string{
+		fmt.Sprintf("  chain %s {", chainName),
+		fmt.Sprintf("    type filter hook %s priority 0; policy %s;", hook, policyAction),
+	}
+
+	for _, rule := range rules {
 		service := "tcp dport 443"
 		if strings.EqualFold(rule.Service.Value, "svc_ssh") {
 			service = "tcp dport 22"
 		}
-		lines = append(lines, fmt.Sprintf("  chain %s { %s %s comment \"%s\"; }", rule.Chain, service, rule.Action, rule.ID))
+		action := strings.ToLower(strings.TrimSpace(rule.Action))
+		if action == "" {
+			action = "drop"
+		}
+		lines = append(lines, fmt.Sprintf("    %s %s comment \"%s\";", service, action, rule.ID))
 	}
 
-	lines = append(lines, "}")
+	lines = append(lines, "  }")
 	return strings.Join(lines, "\n")
 }
 
