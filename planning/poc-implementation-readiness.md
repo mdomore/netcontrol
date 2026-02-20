@@ -14,8 +14,11 @@ This document is the current POC status snapshot (updated after implementation w
   - `POST /v1/status/report`
 - [x] Management CRUD endpoints (POC):
   - `GET/POST /api/organizations/{org_id}/objects/network`
+  - `PUT/DELETE /api/organizations/{org_id}/objects/network/{object_id}`
   - `GET/POST /api/organizations/{org_id}/objects/service`
+  - `PUT/DELETE /api/organizations/{org_id}/objects/service/{object_id}`
   - `GET/POST /api/organizations/{org_id}/rules`
+  - `PUT/DELETE /api/organizations/{org_id}/rules/{rule_id}`
 - [x] SQLite persistence in Control Plane:
   - activation tokens
   - agent registration state
@@ -55,7 +58,7 @@ This document is the current POC status snapshot (updated after implementation w
 
 - Management CRUD API now supports token roles (write vs read-only), with basic write audit logs
 - No UI/dashboard
-- CRUD is GET/POST only (no PUT/DELETE yet)
+- CRUD now supports GET/POST/PUT/DELETE for network objects, service objects, and rules
 - No full policy promotion workflow (dev/staging/prod)
 - No comprehensive automated integration test suite
 - No control-plane systemd/deployment hardening package yet
@@ -68,9 +71,9 @@ This document is the current POC status snapshot (updated after implementation w
 - [x] Add request audit logging for management changes
 
 ## Priority 2 - Complete CRUD lifecycle
-- [ ] Add PUT/DELETE for network objects
-- [ ] Add PUT/DELETE for service objects
-- [ ] Add PUT/DELETE for rules
+- [x] Add PUT/DELETE for network objects
+- [x] Add PUT/DELETE for service objects
+- [x] Add PUT/DELETE for rules
 - [ ] Add reference safety checks before deletion
 
 ## Priority 3 - Improve policy safety and operability

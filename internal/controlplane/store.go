@@ -17,6 +17,7 @@ import (
 var ErrAgentAlreadyRegistered = errors.New("agent already registered")
 var ErrObjectAlreadyExists = errors.New("object already exists")
 var ErrRulePriorityConflict = errors.New("rule priority conflict")
+var ErrNotFound = errors.New("record not found")
 
 type AgentRecord struct {
 	ID           string    `json:"id"`
@@ -271,6 +272,62 @@ func (s *Store) CreateNetworkObject(orgID string, in shared.NetworkObject) (shar
 	return in, nil
 }
 
+func (s *Store) UpdateNetworkObject(orgID, objectID string, in shared.NetworkObject) (shared.NetworkObject, error) {
+	now := time.Now().UTC().Format(time.RFC3339)
+	valuesRaw, err := json.Marshal(in.Values)
+	if err != nil {
+		return shared.NetworkObject{}, err
+	}
+
+	res, err := s.db.Exec(
+		`UPDATE network_objects
+		    SET name = ?, type = ?, values_json = ?, description = ?, updated_at = ?
+		  WHERE organization_id = ? AND id = ?`,
+		in.Name,
+		in.Type,
+		string(valuesRaw),
+		in.Description,
+		now,
+		orgID,
+		objectID,
+	)
+	if err != nil {
+		if isUniqueConstraintErr(err) {
+			return shared.NetworkObject{}, ErrObjectAlreadyExists
+		}
+		return shared.NetworkObject{}, err
+	}
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return shared.NetworkObject{}, err
+	}
+	if rows == 0 {
+		return shared.NetworkObject{}, ErrNotFound
+	}
+
+	in.ID = objectID
+	return in, nil
+}
+
+func (s *Store) DeleteNetworkObject(orgID, objectID string) error {
+	res, err := s.db.Exec(
+		`DELETE FROM network_objects WHERE organization_id = ? AND id = ?`,
+		orgID,
+		objectID,
+	)
+	if err != nil {
+		return err
+	}
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (s *Store) ListNetworkObjects(orgID string) ([]shared.NetworkObject, error) {
 	rows, err := s.db.Query(
 		`SELECT id, name, type, values_json, description FROM network_objects WHERE organization_id = ? ORDER BY name ASC`,
@@ -328,6 +385,62 @@ func (s *Store) CreateServiceObject(orgID string, in shared.ServiceObject) (shar
 		return shared.ServiceObject{}, err
 	}
 	return in, nil
+}
+
+func (s *Store) UpdateServiceObject(orgID, objectID string, in shared.ServiceObject) (shared.ServiceObject, error) {
+	now := time.Now().UTC().Format(time.RFC3339)
+	portsRaw, err := json.Marshal(in.Ports)
+	if err != nil {
+		return shared.ServiceObject{}, err
+	}
+
+	res, err := s.db.Exec(
+		`UPDATE service_objects
+		    SET name = ?, protocol = ?, ports_json = ?, description = ?, updated_at = ?
+		  WHERE organization_id = ? AND id = ?`,
+		in.Name,
+		in.Protocol,
+		string(portsRaw),
+		in.Description,
+		now,
+		orgID,
+		objectID,
+	)
+	if err != nil {
+		if isUniqueConstraintErr(err) {
+			return shared.ServiceObject{}, ErrObjectAlreadyExists
+		}
+		return shared.ServiceObject{}, err
+	}
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return shared.ServiceObject{}, err
+	}
+	if rows == 0 {
+		return shared.ServiceObject{}, ErrNotFound
+	}
+
+	in.ID = objectID
+	return in, nil
+}
+
+func (s *Store) DeleteServiceObject(orgID, objectID string) error {
+	res, err := s.db.Exec(
+		`DELETE FROM service_objects WHERE organization_id = ? AND id = ?`,
+		orgID,
+		objectID,
+	)
+	if err != nil {
+		return err
+	}
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *Store) ListServiceObjects(orgID string) ([]shared.ServiceObject, error) {
@@ -403,6 +516,76 @@ func (s *Store) CreateRule(orgID string, in shared.Rule) (shared.Rule, error) {
 		return shared.Rule{}, err
 	}
 	return in, nil
+}
+
+func (s *Store) UpdateRule(orgID, ruleID string, in shared.Rule) (shared.Rule, error) {
+	if strings.TrimSpace(in.Table) == "" {
+		in.Table = "inet"
+	}
+	if strings.TrimSpace(in.Chain) == "" {
+		in.Chain = "input"
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	res, err := s.db.Exec(
+		`UPDATE firewall_rules
+		    SET priority = ?, table_name = ?, chain_name = ?, description = ?,
+		        source_type = ?, source_value = ?, destination_type = ?, destination_value = ?,
+		        service_type = ?, service_value = ?, action = ?, log_prefix = ?, nat_type = ?, nat_to = ?, updated_at = ?
+		  WHERE organization_id = ? AND id = ?`,
+		in.Priority,
+		in.Table,
+		in.Chain,
+		in.Description,
+		in.Source.Type,
+		in.Source.Value,
+		in.Destination.Type,
+		in.Destination.Value,
+		in.Service.Type,
+		in.Service.Value,
+		in.Action,
+		in.LogPrefix,
+		in.NAT.Type,
+		in.NAT.To,
+		now,
+		orgID,
+		ruleID,
+	)
+	if err != nil {
+		if isUniqueConstraintErr(err) {
+			return shared.Rule{}, ErrRulePriorityConflict
+		}
+		return shared.Rule{}, err
+	}
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return shared.Rule{}, err
+	}
+	if rows == 0 {
+		return shared.Rule{}, ErrNotFound
+	}
+
+	in.ID = ruleID
+	return in, nil
+}
+
+func (s *Store) DeleteRule(orgID, ruleID string) error {
+	res, err := s.db.Exec(
+		`DELETE FROM firewall_rules WHERE organization_id = ? AND id = ?`,
+		orgID,
+		ruleID,
+	)
+	if err != nil {
+		return err
+	}
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *Store) ListRules(orgID string) ([]shared.Rule, error) {

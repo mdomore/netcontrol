@@ -312,13 +312,22 @@ func (s *Server) handleManagementAPI(w http.ResponseWriter, r *http.Request) {
 
 	switch {
 	case len(parts) == 5 && parts[3] == "objects" && parts[4] == "network":
-		s.handleNetworkObjects(w, r, orgID)
+		s.handleNetworkObjects(w, r, orgID, "")
+		return
+	case len(parts) == 6 && parts[3] == "objects" && parts[4] == "network":
+		s.handleNetworkObjects(w, r, orgID, parts[5])
 		return
 	case len(parts) == 5 && parts[3] == "objects" && parts[4] == "service":
-		s.handleServiceObjects(w, r, orgID)
+		s.handleServiceObjects(w, r, orgID, "")
+		return
+	case len(parts) == 6 && parts[3] == "objects" && parts[4] == "service":
+		s.handleServiceObjects(w, r, orgID, parts[5])
 		return
 	case len(parts) == 4 && parts[3] == "rules":
-		s.handleRules(w, r, orgID)
+		s.handleRules(w, r, orgID, "")
+		return
+	case len(parts) == 5 && parts[3] == "rules":
+		s.handleRules(w, r, orgID, parts[4])
 		return
 	default:
 		writeAPIError(w, http.StatusNotFound, "NOT_FOUND", "endpoint not found", nil)
@@ -326,9 +335,13 @@ func (s *Server) handleManagementAPI(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) handleNetworkObjects(w http.ResponseWriter, r *http.Request, orgID string) {
+func (s *Server) handleNetworkObjects(w http.ResponseWriter, r *http.Request, orgID, objectID string) {
 	switch r.Method {
 	case http.MethodGet:
+		if objectID != "" {
+			writeAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "GET by id is not implemented yet", nil)
+			return
+		}
 		items, err := s.store.ListNetworkObjects(orgID)
 		if err != nil {
 			writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to list network objects", map[string]any{"error": err.Error()})
@@ -337,18 +350,17 @@ func (s *Server) handleNetworkObjects(w http.ResponseWriter, r *http.Request, or
 		writeJSON(w, http.StatusOK, map[string]any{"items": items})
 		return
 	case http.MethodPost:
+		if objectID != "" {
+			writeAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "POST is only allowed on collection endpoint", nil)
+			return
+		}
 		var req shared.NetworkObject
 		if err := decodeJSONBody(r, &req); err != nil {
 			writeAPIError(w, http.StatusBadRequest, "INVALID_PAYLOAD", "invalid network object payload", map[string]any{"error": err.Error()})
 			return
 		}
-		req.Type = strings.ToLower(strings.TrimSpace(req.Type))
-		if strings.TrimSpace(req.Name) == "" || req.Type == "" || len(req.Values) == 0 {
-			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "name, type and values are required", nil)
-			return
-		}
-		if req.Type != "host" && req.Type != "network" && req.Type != "range" {
-			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "type must be host, network or range", nil)
+		if err := validateNetworkObjectPayload(&req); err != nil {
+			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), nil)
 			return
 		}
 		created, err := s.store.CreateNetworkObject(orgID, req)
@@ -362,15 +374,70 @@ func (s *Server) handleNetworkObjects(w http.ResponseWriter, r *http.Request, or
 		}
 		writeJSON(w, http.StatusCreated, created)
 		return
+	case http.MethodPut:
+		if strings.TrimSpace(objectID) == "" {
+			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "object id is required in path", nil)
+			return
+		}
+		var req shared.NetworkObject
+		if err := decodeJSONBody(r, &req); err != nil {
+			writeAPIError(w, http.StatusBadRequest, "INVALID_PAYLOAD", "invalid network object payload", map[string]any{"error": err.Error()})
+			return
+		}
+		if strings.TrimSpace(req.ID) != "" && req.ID != objectID {
+			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "payload id must match path id", nil)
+			return
+		}
+		if err := validateNetworkObjectPayload(&req); err != nil {
+			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), nil)
+			return
+		}
+		req.ID = objectID
+		updated, err := s.store.UpdateNetworkObject(orgID, objectID, req)
+		if err != nil {
+			switch {
+			case errors.Is(err, ErrNotFound):
+				writeAPIError(w, http.StatusNotFound, "NOT_FOUND", "network object not found", nil)
+				return
+			case errors.Is(err, ErrObjectAlreadyExists):
+				writeAPIError(w, http.StatusConflict, "CONFLICT", "network object name already exists", nil)
+				return
+			default:
+				writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to update network object", map[string]any{"error": err.Error()})
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, updated)
+		return
+	case http.MethodDelete:
+		if strings.TrimSpace(objectID) == "" {
+			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "object id is required in path", nil)
+			return
+		}
+		err := s.store.DeleteNetworkObject(orgID, objectID)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				writeAPIError(w, http.StatusNotFound, "NOT_FOUND", "network object not found", nil)
+				return
+			}
+			writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to delete network object", map[string]any{"error": err.Error()})
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
 	default:
 		writeAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed", nil)
 		return
 	}
 }
 
-func (s *Server) handleServiceObjects(w http.ResponseWriter, r *http.Request, orgID string) {
+func (s *Server) handleServiceObjects(w http.ResponseWriter, r *http.Request, orgID, objectID string) {
 	switch r.Method {
 	case http.MethodGet:
+		if objectID != "" {
+			writeAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "GET by id is not implemented yet", nil)
+			return
+		}
 		items, err := s.store.ListServiceObjects(orgID)
 		if err != nil {
 			writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to list service objects", map[string]any{"error": err.Error()})
@@ -379,18 +446,17 @@ func (s *Server) handleServiceObjects(w http.ResponseWriter, r *http.Request, or
 		writeJSON(w, http.StatusOK, map[string]any{"items": items})
 		return
 	case http.MethodPost:
+		if objectID != "" {
+			writeAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "POST is only allowed on collection endpoint", nil)
+			return
+		}
 		var req shared.ServiceObject
 		if err := decodeJSONBody(r, &req); err != nil {
 			writeAPIError(w, http.StatusBadRequest, "INVALID_PAYLOAD", "invalid service object payload", map[string]any{"error": err.Error()})
 			return
 		}
-		req.Protocol = strings.ToLower(strings.TrimSpace(req.Protocol))
-		if strings.TrimSpace(req.Name) == "" || req.Protocol == "" || len(req.Ports) == 0 {
-			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "name, protocol and ports are required", nil)
-			return
-		}
-		if req.Protocol != "tcp" && req.Protocol != "udp" && req.Protocol != "icmp" && req.Protocol != "all" {
-			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "protocol must be tcp, udp, icmp or all", nil)
+		if err := validateServiceObjectPayload(&req); err != nil {
+			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), nil)
 			return
 		}
 		created, err := s.store.CreateServiceObject(orgID, req)
@@ -404,15 +470,70 @@ func (s *Server) handleServiceObjects(w http.ResponseWriter, r *http.Request, or
 		}
 		writeJSON(w, http.StatusCreated, created)
 		return
+	case http.MethodPut:
+		if strings.TrimSpace(objectID) == "" {
+			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "object id is required in path", nil)
+			return
+		}
+		var req shared.ServiceObject
+		if err := decodeJSONBody(r, &req); err != nil {
+			writeAPIError(w, http.StatusBadRequest, "INVALID_PAYLOAD", "invalid service object payload", map[string]any{"error": err.Error()})
+			return
+		}
+		if strings.TrimSpace(req.ID) != "" && req.ID != objectID {
+			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "payload id must match path id", nil)
+			return
+		}
+		if err := validateServiceObjectPayload(&req); err != nil {
+			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), nil)
+			return
+		}
+		req.ID = objectID
+		updated, err := s.store.UpdateServiceObject(orgID, objectID, req)
+		if err != nil {
+			switch {
+			case errors.Is(err, ErrNotFound):
+				writeAPIError(w, http.StatusNotFound, "NOT_FOUND", "service object not found", nil)
+				return
+			case errors.Is(err, ErrObjectAlreadyExists):
+				writeAPIError(w, http.StatusConflict, "CONFLICT", "service object name already exists", nil)
+				return
+			default:
+				writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to update service object", map[string]any{"error": err.Error()})
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, updated)
+		return
+	case http.MethodDelete:
+		if strings.TrimSpace(objectID) == "" {
+			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "object id is required in path", nil)
+			return
+		}
+		err := s.store.DeleteServiceObject(orgID, objectID)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				writeAPIError(w, http.StatusNotFound, "NOT_FOUND", "service object not found", nil)
+				return
+			}
+			writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to delete service object", map[string]any{"error": err.Error()})
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
 	default:
 		writeAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed", nil)
 		return
 	}
 }
 
-func (s *Server) handleRules(w http.ResponseWriter, r *http.Request, orgID string) {
+func (s *Server) handleRules(w http.ResponseWriter, r *http.Request, orgID, ruleID string) {
 	switch r.Method {
 	case http.MethodGet:
+		if ruleID != "" {
+			writeAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "GET by id is not implemented yet", nil)
+			return
+		}
 		items, err := s.store.ListRules(orgID)
 		if err != nil {
 			writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to list rules", map[string]any{"error": err.Error()})
@@ -421,28 +542,18 @@ func (s *Server) handleRules(w http.ResponseWriter, r *http.Request, orgID strin
 		writeJSON(w, http.StatusOK, map[string]any{"items": items})
 		return
 	case http.MethodPost:
+		if ruleID != "" {
+			writeAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "POST is only allowed on collection endpoint", nil)
+			return
+		}
 		var req shared.Rule
 		if err := decodeJSONBody(r, &req); err != nil {
 			writeAPIError(w, http.StatusBadRequest, "INVALID_PAYLOAD", "invalid rule payload", map[string]any{"error": err.Error()})
 			return
 		}
-		if req.Priority < 200 {
-			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "priority must be >= 200 (0-199 reserved for inline safety rules)", nil)
+		if err := validateRulePayload(&req); err != nil {
+			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), nil)
 			return
-		}
-		req.Action = strings.ToLower(strings.TrimSpace(req.Action))
-		if req.Action == "" {
-			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "action is required", nil)
-			return
-		}
-		if req.Source.Type == "" {
-			req.Source.Type = "any"
-		}
-		if req.Destination.Type == "" {
-			req.Destination.Type = "any"
-		}
-		if req.Service.Type == "" {
-			req.Service.Type = "any"
 		}
 		created, err := s.store.CreateRule(orgID, req)
 		if err != nil {
@@ -455,10 +566,103 @@ func (s *Server) handleRules(w http.ResponseWriter, r *http.Request, orgID strin
 		}
 		writeJSON(w, http.StatusCreated, created)
 		return
+	case http.MethodPut:
+		if strings.TrimSpace(ruleID) == "" {
+			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "rule id is required in path", nil)
+			return
+		}
+		var req shared.Rule
+		if err := decodeJSONBody(r, &req); err != nil {
+			writeAPIError(w, http.StatusBadRequest, "INVALID_PAYLOAD", "invalid rule payload", map[string]any{"error": err.Error()})
+			return
+		}
+		if strings.TrimSpace(req.ID) != "" && req.ID != ruleID {
+			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "payload id must match path id", nil)
+			return
+		}
+		if err := validateRulePayload(&req); err != nil {
+			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), nil)
+			return
+		}
+		req.ID = ruleID
+		updated, err := s.store.UpdateRule(orgID, ruleID, req)
+		if err != nil {
+			switch {
+			case errors.Is(err, ErrNotFound):
+				writeAPIError(w, http.StatusNotFound, "NOT_FOUND", "rule not found", nil)
+				return
+			case errors.Is(err, ErrRulePriorityConflict):
+				writeAPIError(w, http.StatusConflict, "CONFLICT", "rule priority already exists", nil)
+				return
+			default:
+				writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to update rule", map[string]any{"error": err.Error()})
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, updated)
+		return
+	case http.MethodDelete:
+		if strings.TrimSpace(ruleID) == "" {
+			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "rule id is required in path", nil)
+			return
+		}
+		err := s.store.DeleteRule(orgID, ruleID)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				writeAPIError(w, http.StatusNotFound, "NOT_FOUND", "rule not found", nil)
+				return
+			}
+			writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to delete rule", map[string]any{"error": err.Error()})
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
 	default:
 		writeAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed", nil)
 		return
 	}
+}
+
+func validateNetworkObjectPayload(req *shared.NetworkObject) error {
+	req.Type = strings.ToLower(strings.TrimSpace(req.Type))
+	if strings.TrimSpace(req.Name) == "" || req.Type == "" || len(req.Values) == 0 {
+		return errors.New("name, type and values are required")
+	}
+	if req.Type != "host" && req.Type != "network" && req.Type != "range" {
+		return errors.New("type must be host, network or range")
+	}
+	return nil
+}
+
+func validateServiceObjectPayload(req *shared.ServiceObject) error {
+	req.Protocol = strings.ToLower(strings.TrimSpace(req.Protocol))
+	if strings.TrimSpace(req.Name) == "" || req.Protocol == "" || len(req.Ports) == 0 {
+		return errors.New("name, protocol and ports are required")
+	}
+	if req.Protocol != "tcp" && req.Protocol != "udp" && req.Protocol != "icmp" && req.Protocol != "all" {
+		return errors.New("protocol must be tcp, udp, icmp or all")
+	}
+	return nil
+}
+
+func validateRulePayload(req *shared.Rule) error {
+	if req.Priority < 200 {
+		return errors.New("priority must be >= 200 (0-199 reserved for inline safety rules)")
+	}
+	req.Action = strings.ToLower(strings.TrimSpace(req.Action))
+	if req.Action == "" {
+		return errors.New("action is required")
+	}
+	if req.Source.Type == "" {
+		req.Source.Type = "any"
+	}
+	if req.Destination.Type == "" {
+		req.Destination.Type = "any"
+	}
+	if req.Service.Type == "" {
+		req.Service.Type = "any"
+	}
+	return nil
 }
 
 func (s *Server) authenticateAgent(w http.ResponseWriter, r *http.Request) (*TokenClaims, bool) {

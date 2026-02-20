@@ -125,8 +125,11 @@ NETCONTROL_SSH_ALLOW_CIDRS=192.168.1.0/24 NETCONTROL_SSH_PORT=22 NETCONTROL_API_
 
 POC CRUD endpoints (token auth required):
 - `GET/POST /api/organizations/{org_id}/objects/network`
+- `PUT/DELETE /api/organizations/{org_id}/objects/network/{object_id}`
 - `GET/POST /api/organizations/{org_id}/objects/service`
+- `PUT/DELETE /api/organizations/{org_id}/objects/service/{object_id}`
 - `GET/POST /api/organizations/{org_id}/rules`
+- `PUT/DELETE /api/organizations/{org_id}/rules/{rule_id}`
 
 With default org id:
 - `00000000-0000-0000-0000-000000000001`
@@ -160,6 +163,16 @@ curl -s -X POST "http://127.0.0.1:8080/api/organizations/00000000-0000-0000-0000
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer ${MGMT_WRITE_TOKEN}" \
   -d '{"priority":200,"table":"inet","chain":"input","source":{"type":"network","value":"192.168.1.0/24"},"destination":{"type":"any","value":""},"service":{"type":"object","value":"svc_ssh"},"action":"accept","description":"allow ssh from lan"}'
+
+# Update existing rule by id
+curl -s -X PUT "http://127.0.0.1:8080/api/organizations/00000000-0000-0000-0000-000000000001/rules/<rule_id>" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer ${MGMT_WRITE_TOKEN}" \
+  -d '{"priority":210,"table":"inet","chain":"input","source":{"type":"network","value":"192.168.1.0/24"},"destination":{"type":"any","value":""},"service":{"type":"object","value":"svc_ssh"},"action":"accept","description":"allow ssh from lan (updated)"}'
+
+# Delete existing rule by id
+curl -s -X DELETE "http://127.0.0.1:8080/api/organizations/00000000-0000-0000-0000-000000000001/rules/<rule_id>" \
+  -H "Authorization: Bearer ${MGMT_WRITE_TOKEN}" -i
 
 # List rules with a read-only token
 curl -s "http://127.0.0.1:8080/api/organizations/00000000-0000-0000-0000-000000000001/rules" \
