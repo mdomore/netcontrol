@@ -62,7 +62,26 @@ See the [Architecture Documentation Index](./architecture/README.md) for a compl
 
 ## Project Status
 
-🚧 **Early Development** - Architecture and specifications are being finalized. Implementation to follow.
+🚧 **POC in Progress** - Architecture is documented and an initial implementation scaffold now exists for:
+- Control Plane: health, registration, policy pull, status report endpoints
+- Agent: register -> pull -> validate -> safe apply modes (`mock`, `check`, `apply`) -> report
+
+## POC Quick Start (local)
+
+Prerequisites:
+- Go 1.22+
+- Linux VM recommended for realistic nftables testing
+
+Run a local end-to-end smoke test:
+
+```bash
+./scripts/poc-e2e.sh
+```
+
+Useful environment variables:
+- `ACTIVATION_TOKEN` (default: `act_demo_token`)
+- `CONTROL_PLANE_URL` (default: `http://127.0.0.1:8080`)
+- `NFT_MODE` (`mock`, `check`, or `apply`; default: `mock`)
 
 ## License
 

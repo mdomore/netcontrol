@@ -1,0 +1,312 @@
+package controlplane
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"net/http"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/mdomore/netcontrol/internal/shared"
+)
+
+type Server struct {
+	cfg   Config
+	store *Store
+	mux   *http.ServeMux
+}
+
+func NewServer(cfg Config) *Server {
+	s := &Server{
+		cfg:   cfg,
+		store: NewStore(cfg.ActivationTokens),
+		mux:   http.NewServeMux(),
+	}
+	s.registerRoutes()
+	return s
+}
+
+func (s *Server) Handler() http.Handler {
+	return s.mux
+}
+
+func (s *Server) registerRoutes() {
+	s.mux.HandleFunc("/health", s.handleHealth)
+	s.mux.HandleFunc("/v1/health", s.handleHealth)
+	s.mux.HandleFunc("/v1/auth/register", s.handleRegister)
+	s.mux.HandleFunc("/v1/config/pull", s.handleConfigPull)
+	s.mux.HandleFunc("/v1/status/report", s.handleStatusReport)
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed", nil)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]string{
+		"status":    "healthy",
+		"version":   s.cfg.Version,
+		"timestamp": time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
+func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed", nil)
+		return
+	}
+
+	var req shared.RegistrationRequest
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_PAYLOAD", "invalid registration payload", map[string]any{"error": err.Error()})
+		return
+	}
+
+	if req.Hostname == "" || req.ActivationToken == "" {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_PAYLOAD", "hostname and activation_token are required", nil)
+		return
+	}
+
+	if !s.store.ConsumeActivationToken(req.ActivationToken) {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_PAYLOAD", "invalid or already used activation token", nil)
+		return
+	}
+
+	now := time.Now().UTC()
+	agent := AgentRecord{
+		ID:           uuid.NewString(),
+		Hostname:     req.Hostname,
+		Organization: s.cfg.OrganizationID,
+		RegisteredAt: now,
+		LastSeenAt:   now,
+	}
+
+	if err := s.store.RegisterAgent(agent); err != nil {
+		if errors.Is(err, ErrAgentAlreadyRegistered) {
+			writeAPIError(w, http.StatusConflict, "CONFLICT", "agent already registered", map[string]any{"hostname": req.Hostname})
+			return
+		}
+		writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to register agent", nil)
+		return
+	}
+
+	accessToken, err := issueToken(s.cfg.JWTSecret, "access", agent.ID, s.cfg.OrganizationID, s.cfg.AccessTokenTTL, now)
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to issue access token", nil)
+		return
+	}
+
+	refreshToken, err := issueToken(s.cfg.JWTSecret, "refresh", agent.ID, s.cfg.OrganizationID, s.cfg.RefreshTokenTTL, now)
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to issue refresh token", nil)
+		return
+	}
+
+	resp := shared.RegistrationResponse{
+		AgentID:             agent.ID,
+		AccessToken:         accessToken,
+		RefreshToken:        refreshToken,
+		OrganizationID:      s.cfg.OrganizationID,
+		PollIntervalSeconds: s.cfg.PollIntervalSec,
+		ExpiresAt:           now.Add(s.cfg.AccessTokenTTL).Format(time.RFC3339),
+	}
+
+	writeJSON(w, http.StatusCreated, resp)
+	log.Printf("registered agent hostname=%s agent_id=%s", req.Hostname, agent.ID)
+}
+
+func (s *Server) handleConfigPull(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed", nil)
+		return
+	}
+
+	claims, ok := s.authenticateAgent(w, r)
+	if !ok {
+		return
+	}
+
+	if !s.store.AgentExists(claims.Subject) {
+		writeAPIError(w, http.StatusNotFound, "AGENT_NOT_FOUND", "agent is not registered", nil)
+		return
+	}
+	s.store.TouchAgent(claims.Subject)
+
+	policy := s.buildPolicy(claims.Subject)
+	if lastPolicyID := r.URL.Query().Get("last_policy_id"); lastPolicyID != "" && lastPolicyID == policy.PolicyID {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, policy)
+}
+
+func (s *Server) handleStatusReport(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed", nil)
+		return
+	}
+
+	claims, ok := s.authenticateAgent(w, r)
+	if !ok {
+		return
+	}
+
+	var report shared.StatusReport
+	if err := decodeJSONBody(r, &report); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_PAYLOAD", "invalid status report payload", map[string]any{"error": err.Error()})
+		return
+	}
+
+	if report.AgentID != "" && report.AgentID != claims.Subject {
+		writeAPIError(w, http.StatusForbidden, "VALIDATION_ERROR", "agent_id does not match token subject", nil)
+		return
+	}
+
+	if report.AgentID == "" {
+		report.AgentID = claims.Subject
+	}
+	if report.Timestamp == "" {
+		report.Timestamp = time.Now().UTC().Format(time.RFC3339)
+	}
+
+	s.store.SaveStatus(report)
+	s.store.TouchAgent(report.AgentID)
+
+	writeJSON(w, http.StatusOK, shared.StatusResponse{
+		Received:  true,
+		Timestamp: time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
+func (s *Server) authenticateAgent(w http.ResponseWriter, r *http.Request) (*TokenClaims, bool) {
+	bearer, err := parseBearerToken(r.Header.Get("Authorization"))
+	if err != nil {
+		writeAPIError(w, http.StatusUnauthorized, "INVALID_TOKEN", "missing or invalid Authorization header", nil)
+		return nil, false
+	}
+
+	claims, err := validateAccessToken(s.cfg.JWTSecret, bearer, time.Now().UTC())
+	if err != nil {
+		writeAPIError(w, http.StatusUnauthorized, "INVALID_TOKEN", "token validation failed", map[string]any{"error": err.Error()})
+		return nil, false
+	}
+
+	return claims, true
+}
+
+func (s *Server) buildPolicy(agentID string) shared.Policy {
+	return shared.Policy{
+		PolicyID:                  "poc-policy-1",
+		Version:                   "1.0",
+		Timestamp:                 time.Now().UTC().Format(time.RFC3339),
+		OrganizationID:            s.cfg.OrganizationID,
+		AgentID:                   agentID,
+		AgentGroups:               []string{"default"},
+		ConfirmationRequired:      false,
+		ConfirmationTimeoutSecond: 0,
+		DefaultPolicy: shared.DefaultPolicy{
+			Input:   "drop",
+			Forward: "drop",
+			Output:  "accept",
+		},
+		Objects: shared.Objects{
+			Network: []shared.NetworkObject{},
+			Service: []shared.ServiceObject{
+				{
+					ID:       "svc_https",
+					Name:     "HTTPS",
+					Protocol: "tcp",
+					Ports:    []string{"443"},
+				},
+				{
+					ID:       "svc_ssh",
+					Name:     "SSH",
+					Protocol: "tcp",
+					Ports:    []string{"22"},
+				},
+			},
+			FQDN: []shared.FQDNObject{},
+		},
+		Rules: []shared.Rule{
+			{
+				ID:       "rule-allow-egress-https",
+				Priority: 100,
+				Table:    "inet",
+				Chain:    "output",
+				Source: shared.ObjectRef{
+					Type:  "any",
+					Value: "",
+				},
+				Destination: shared.ObjectRef{
+					Type:  "any",
+					Value: "",
+				},
+				Service: shared.ObjectRef{
+					Type:  "object",
+					Value: "svc_https",
+				},
+				Action:      "accept",
+				Description: "Allow outbound HTTPS for control-plane communication",
+			},
+		},
+		Sets: []shared.SetDef{},
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(payload); err != nil {
+		log.Printf("failed to write json response: %v", err)
+	}
+}
+
+func writeAPIError(w http.ResponseWriter, status int, code, message string, details map[string]any) {
+	writeJSON(w, status, shared.APIErrorResponse{
+		Error: shared.APIError{
+			Code:    code,
+			Message: message,
+			Details: details,
+		},
+		Timestamp: time.Now().UTC().Format(time.RFC3339),
+		RequestID: uuid.NewString(),
+	})
+}
+
+func decodeJSONBody(r *http.Request, out any) error {
+	defer r.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		return err
+	}
+
+	dec := json.NewDecoder(io.NopCloser(io.MultiReader(bytesReader(body))))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(out); err != nil {
+		return err
+	}
+	return nil
+}
+
+func bytesReader(b []byte) *byteReader {
+	return &byteReader{data: b}
+}
+
+type byteReader struct {
+	data []byte
+	pos  int
+}
+
+func (r *byteReader) Read(p []byte) (int, error) {
+	if r.pos >= len(r.data) {
+		return 0, io.EOF
+	}
+	n := copy(p, r.data[r.pos:])
+	r.pos += n
+	return n, nil
+}
