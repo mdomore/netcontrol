@@ -60,6 +60,8 @@ All architectural specifications are located in the [`architecture/`](./architec
 
 See the [Architecture Documentation Index](./architecture/README.md) for a complete overview.
 
+Additional implementation planning notes are in [`planning/`](./planning/README.md).
+
 ## Project Status
 
 🚧 **POC in Progress** - Architecture is documented and an initial implementation scaffold now exists for:
