@@ -81,7 +81,15 @@ This document is the current POC status snapshot (updated after implementation w
 - [x] Add explicit policy generation diagnostics endpoint
 - [ ] Add optional dry-run apply endpoint/reporting
 
-## Priority 4 - Operations quality
+## Priority 4 - UI foundation (before long-term features)
+- [ ] Select frontend stack and project structure (simple web UI first)
+- [ ] Add login/auth flow for management API token usage in UI
+- [ ] Build read-only views (objects, rules, generated policy, diagnostics)
+- [ ] Build CRUD flows for network/service objects and rules
+- [ ] Surface lockout/validation conflicts clearly in UI (`LOCKOUT_RISK_DETECTED`, reference conflicts)
+- [ ] Add basic audit/events view for management changes
+
+## Priority 5 - Operations quality
 - [ ] Add control-plane systemd service template
 - [ ] Add smoke/integration test script for multi-agent scenarios
 - [ ] Add backup/restore procedure doc for SQLite DB
