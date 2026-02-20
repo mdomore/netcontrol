@@ -134,6 +134,11 @@ func runPollCycle(ctx context.Context, cfg Config, state *registrationState) err
 		return fmt.Errorf("policy pull failed: %w", err)
 	}
 	if unchanged {
+		if state.LastPolicyID != "" {
+			log.Printf("policy unchanged policy_id=%s (no apply needed)", state.LastPolicyID)
+		} else {
+			log.Printf("policy unchanged (no apply needed)")
+		}
 		return nil
 	}
 
@@ -184,6 +189,8 @@ func recoverSession(ctx context.Context, cfg Config, state *registrationState, r
 }
 
 func processPolicy(agentID string, cfg Config, policy shared.Policy) shared.StatusReport {
+	log.Printf("applying policy policy_id=%s mode=%s rules=%d", policy.PolicyID, strings.ToLower(strings.TrimSpace(cfg.NftMode)), len(policy.Rules))
+
 	validationErr := validatePolicy(policy)
 	checksum := ""
 	applyErrors := make([]shared.StatusError, 0)
@@ -229,6 +236,9 @@ func processPolicy(agentID string, cfg Config, policy shared.Policy) shared.Stat
 		report.Status = "failure"
 		report.Metrics.RulesFailed = len(policy.Rules)
 		report.Metrics.RulesApplied = 0
+		log.Printf("policy apply failed policy_id=%s errors=%s", policy.PolicyID, summarizeErrors(applyErrors))
+	} else {
+		log.Printf("policy applied policy_id=%s checksum=%s rules=%d elapsed_ms=%d", policy.PolicyID, checksum, report.Metrics.RulesApplied, report.Metrics.ExecutionTimeMS)
 	}
 	return report
 }
@@ -551,6 +561,7 @@ func applyPolicy(cfg Config, policy shared.Policy) (string, []shared.StatusError
 
 	switch cfg.NftMode {
 	case "mock":
+		log.Printf("nft apply skipped in mock mode policy_id=%s", policy.PolicyID)
 		warnings = append(warnings, shared.StatusError{
 			Code:      "NFTABLES_MOCK_MODE",
 			Message:   "nftables execution skipped (mock mode)",
@@ -562,6 +573,7 @@ func applyPolicy(cfg Config, policy shared.Policy) (string, []shared.StatusError
 		if err := runNftCommand("-c", "-f", tempFile.Name()); err != nil {
 			return checksum, warnings, err
 		}
+		log.Printf("nft syntax check passed policy_id=%s file=%s", policy.PolicyID, tempFile.Name())
 		return checksum, warnings, nil
 	case "apply":
 		if err := runNftCommand("-c", "-f", tempFile.Name()); err != nil {
@@ -583,6 +595,8 @@ func applyPolicy(cfg Config, policy shared.Policy) (string, []shared.StatusError
 				Severity:  "warning",
 				Timestamp: time.Now().UTC().Format(time.RFC3339),
 			})
+		} else {
+			log.Printf("reset nft table inet/netcontrol before apply policy_id=%s", policy.PolicyID)
 		}
 		if err := runNftCommand("-f", tempFile.Name()); err != nil {
 			if backupPath != "" {
@@ -597,6 +611,7 @@ func applyPolicy(cfg Config, policy shared.Policy) (string, []shared.StatusError
 			}
 			return checksum, warnings, err
 		}
+		log.Printf("nft apply succeeded policy_id=%s checksum=%s", policy.PolicyID, checksum)
 		return checksum, warnings, nil
 	default:
 		return "", warnings, fmt.Errorf("invalid nft mode %q (supported: mock, check, apply)", cfg.NftMode)
@@ -629,6 +644,7 @@ func sendStatus(ctx context.Context, cfg Config, accessToken string, report shar
 		payload, _ := io.ReadAll(resp.Body)
 		return fmt.Errorf("unexpected status report response %d: %s", resp.StatusCode, string(payload))
 	}
+	log.Printf("status report sent policy_id=%s status=%s", report.PolicyID, report.Status)
 	return nil
 }
 
