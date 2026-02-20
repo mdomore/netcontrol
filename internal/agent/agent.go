@@ -151,12 +151,22 @@ func processPolicy(agentID string, cfg Config, policy shared.Policy) shared.Stat
 		Errors: applyErrors,
 	}
 
-	if len(applyErrors) > 0 {
+	if hasErrorSeverity(applyErrors) {
 		report.Status = "failure"
 		report.Metrics.RulesFailed = len(policy.Rules)
 		report.Metrics.RulesApplied = 0
 	}
 	return report
+}
+
+func hasErrorSeverity(items []shared.StatusError) bool {
+	for _, item := range items {
+		switch strings.ToLower(strings.TrimSpace(item.Severity)) {
+		case "error", "critical":
+			return true
+		}
+	}
+	return false
 }
 
 func register(ctx context.Context, cfg Config) (registrationState, error) {
