@@ -8,38 +8,40 @@ import (
 )
 
 type Config struct {
-	ListenAddr          string
-	DBPath              string
-	JWTSecret           string
-	OrganizationID      string
-	ActivationTokens    []string
-	ManagementAPITokens []string
-	PollIntervalSec     int
-	AccessTokenTTL      time.Duration
-	RefreshTokenTTL     time.Duration
-	SSHAllowCIDRs       []string
-	SSHPort             int
-	APIAllowCIDRs       []string
-	APIPort             int
-	Version             string
+	ListenAddr                  string
+	DBPath                      string
+	JWTSecret                   string
+	OrganizationID              string
+	ActivationTokens            []string
+	ManagementAPITokens         []string
+	ManagementAPIReadOnlyTokens []string
+	PollIntervalSec             int
+	AccessTokenTTL              time.Duration
+	RefreshTokenTTL             time.Duration
+	SSHAllowCIDRs               []string
+	SSHPort                     int
+	APIAllowCIDRs               []string
+	APIPort                     int
+	Version                     string
 }
 
 func LoadConfig() Config {
 	cfg := Config{
-		ListenAddr:          envOrDefault("NETCONTROL_LISTEN_ADDR", ":8080"),
-		DBPath:              envOrDefault("NETCONTROL_DB_PATH", "./netcontrol.db"),
-		JWTSecret:           envOrDefault("NETCONTROL_JWT_SECRET", "dev-secret-change-me"),
-		OrganizationID:      envOrDefault("NETCONTROL_ORG_ID", "00000000-0000-0000-0000-000000000001"),
-		ManagementAPITokens: parseCSV(envOrDefault("NETCONTROL_MANAGEMENT_API_TOKENS", "netcontrol-dev-token")),
-		PollIntervalSec:     envIntOrDefault("NETCONTROL_POLL_INTERVAL", 60),
-		AccessTokenTTL:      envDurationOrDefault("NETCONTROL_JWT_ACCESS_EXPIRY", time.Hour),
-		RefreshTokenTTL:     envDurationOrDefault("NETCONTROL_JWT_REFRESH_EXPIRY", 24*time.Hour),
-		SSHAllowCIDRs:       parseCSV(envOrDefault("NETCONTROL_SSH_ALLOW_CIDRS", "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16")),
-		SSHPort:             envIntOrDefault("NETCONTROL_SSH_PORT", 22),
-		APIAllowCIDRs:       parseCSV(envOrDefault("NETCONTROL_API_ALLOW_CIDRS", "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16")),
-		APIPort:             envIntOrDefault("NETCONTROL_CONTROL_PLANE_API_PORT", 8080),
-		Version:             envOrDefault("NETCONTROL_VERSION", "0.1.0-poc"),
-		ActivationTokens:    parseActivationTokens(envOrDefault("NETCONTROL_ACTIVATION_TOKENS", "act_demo_token")),
+		ListenAddr:                  envOrDefault("NETCONTROL_LISTEN_ADDR", ":8080"),
+		DBPath:                      envOrDefault("NETCONTROL_DB_PATH", "./netcontrol.db"),
+		JWTSecret:                   envOrDefault("NETCONTROL_JWT_SECRET", "dev-secret-change-me"),
+		OrganizationID:              envOrDefault("NETCONTROL_ORG_ID", "00000000-0000-0000-0000-000000000001"),
+		ManagementAPITokens:         parseCSV(envOrDefault("NETCONTROL_MANAGEMENT_API_TOKENS", "netcontrol-dev-token")),
+		ManagementAPIReadOnlyTokens: parseCSV(envOrDefault("NETCONTROL_MANAGEMENT_API_READONLY_TOKENS", "")),
+		PollIntervalSec:             envIntOrDefault("NETCONTROL_POLL_INTERVAL", 60),
+		AccessTokenTTL:              envDurationOrDefault("NETCONTROL_JWT_ACCESS_EXPIRY", time.Hour),
+		RefreshTokenTTL:             envDurationOrDefault("NETCONTROL_JWT_REFRESH_EXPIRY", 24*time.Hour),
+		SSHAllowCIDRs:               parseCSV(envOrDefault("NETCONTROL_SSH_ALLOW_CIDRS", "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16")),
+		SSHPort:                     envIntOrDefault("NETCONTROL_SSH_PORT", 22),
+		APIAllowCIDRs:               parseCSV(envOrDefault("NETCONTROL_API_ALLOW_CIDRS", "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16")),
+		APIPort:                     envIntOrDefault("NETCONTROL_CONTROL_PLANE_API_PORT", 8080),
+		Version:                     envOrDefault("NETCONTROL_VERSION", "0.1.0-poc"),
+		ActivationTokens:            parseActivationTokens(envOrDefault("NETCONTROL_ACTIVATION_TOKENS", "act_demo_token")),
 	}
 
 	if cfg.PollIntervalSec < 30 {

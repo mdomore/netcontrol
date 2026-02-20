@@ -23,6 +23,11 @@ type Server struct {
 	mux   *http.ServeMux
 }
 
+const (
+	managementRoleRead  = "read"
+	managementRoleWrite = "write"
+)
+
 func NewServer(cfg Config) (*Server, error) {
 	store, err := NewStore(cfg.DBPath, cfg.ActivationTokens)
 	if err != nil {
@@ -270,7 +275,12 @@ func (s *Server) handleStatusReport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleManagementAPI(w http.ResponseWriter, r *http.Request) {
-	if !s.authenticateManagementAPI(w, r) {
+	role, ok := s.authenticateManagementAPI(w, r)
+	if !ok {
+		return
+	}
+	if isManagementWriteMethod(r.Method) && role != managementRoleWrite {
+		writeAPIError(w, http.StatusForbidden, "FORBIDDEN", "write role required for this operation", nil)
 		return
 	}
 
@@ -453,25 +463,47 @@ func (s *Server) authenticateAgent(w http.ResponseWriter, r *http.Request) (*Tok
 	return claims, true
 }
 
-func (s *Server) authenticateManagementAPI(w http.ResponseWriter, r *http.Request) bool {
+func (s *Server) authenticateManagementAPI(w http.ResponseWriter, r *http.Request) (string, bool) {
 	token := strings.TrimSpace(r.Header.Get("X-API-Key"))
 	if token == "" {
 		bearer, err := parseBearerToken(r.Header.Get("Authorization"))
 		if err != nil {
 			writeAPIError(w, http.StatusUnauthorized, "INVALID_TOKEN", "missing management API token", nil)
-			return false
+			return "", false
 		}
 		token = bearer
 	}
 
-	for _, allowed := range s.cfg.ManagementAPITokens {
-		if subtle.ConstantTimeCompare([]byte(token), []byte(allowed)) == 1 {
-			return true
-		}
+	if hasMatchingToken(token, s.cfg.ManagementAPITokens) {
+		return managementRoleWrite, true
+	}
+	if hasMatchingToken(token, s.cfg.ManagementAPIReadOnlyTokens) {
+		return managementRoleRead, true
 	}
 
 	writeAPIError(w, http.StatusUnauthorized, "INVALID_TOKEN", "invalid management API token", nil)
+	return "", false
+}
+
+func hasMatchingToken(candidate string, allowedTokens []string) bool {
+	for _, allowed := range allowedTokens {
+		if strings.TrimSpace(allowed) == "" {
+			continue
+		}
+		if subtle.ConstantTimeCompare([]byte(candidate), []byte(allowed)) == 1 {
+			return true
+		}
+	}
 	return false
+}
+
+func isManagementWriteMethod(method string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return false
+	default:
+		return true
+	}
 }
 
 func (s *Server) buildPolicy(agentID string) shared.Policy {
