@@ -79,14 +79,32 @@ Goal: provide non-expert-friendly auditing workflows for configuration history a
 - Keep the first audit UX simple and operator-focused.
 - Reuse Git versioning and status-report data as source records.
 
+## Priority F - Concurrent multi-user change management
+
+Goal: safely handle multiple users changing objects/rules/policies at the same time.
+
+- [ ] Add optimistic concurrency control (resource version/ETag on write APIs)
+- [ ] Reject stale updates with clear conflict responses
+- [ ] Add transaction boundaries for multi-resource policy edits
+- [ ] Add policy draft sessions + explicit publish step
+- [ ] Add merge/conflict UX for simultaneous edits on same rule/object
+- [ ] Add optional short-lived edit locks for high-risk resources
+- [ ] Add per-change conflict audit events (who conflicted with whom and when)
+- [ ] Add retry-safe idempotency keys for API mutation requests
+
+### Notes
+- Prefer optimistic versioning first (scales better than heavy locking).
+- Combine with Git versioning and audit trail for full traceability.
+
 ## Suggested delivery order
 
 1. Git config versioning foundation (audit + rollback)
-2. Ansible roles/playbooks for day-2 operations
-3. Terraform modules for repeatable environment provisioning
-4. LLM + MCP read-only integration
-5. Simple user-facing audit and reporting features
-6. Optional GitOps flow (PR-driven policy promotion + approved LLM proposals)
+2. Concurrent multi-user change controls (version checks + conflicts)
+3. Ansible roles/playbooks for day-2 operations
+4. Terraform modules for repeatable environment provisioning
+5. LLM + MCP read-only integration
+6. Simple user-facing audit and reporting features
+7. Optional GitOps flow (PR-driven policy promotion + approved LLM proposals)
 
 ## Out of scope for current POC
 
