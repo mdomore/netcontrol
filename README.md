@@ -83,6 +83,7 @@ Useful environment variables:
 - `NETCONTROL_CONTROL_PLANE_URL` (default: `http://127.0.0.1:8080`)
 - `NETCONTROL_NFT_MODE` (`mock`, `check`, or `apply`; default: `mock`)
 - `NETCONTROL_RUN_ONCE` (`true` for one cycle, `false` for daemon mode)
+- `NETCONTROL_FORCE_APPLY` (`true` forces one apply cycle even if policy is unchanged)
 - `NETCONTROL_STATE_FILE` (default: `~/.netcontrol/agent-state.json`)
 - `NETCONTROL_DB_PATH` for Control Plane SQLite DB (default: `./netcontrol.db`)
 
@@ -92,6 +93,7 @@ Notes:
 - Control Plane state is now persisted in SQLite (`NETCONTROL_DB_PATH`), so registered agents survive Control Plane restarts.
 - `NFT_MODE` is supported as a legacy alias, but `NETCONTROL_NFT_MODE` takes precedence.
 - Control Plane policy now includes SSH and API (TCP/8080) allow rules for LAN CIDRs (configurable with env vars below).
+- If you need to force a re-apply/cleanup on an unchanged policy, run agent with `NETCONTROL_FORCE_APPLY=true` (or `-force-apply=true`) and `-once=true`.
 
 ### SSH safety / LAN allow rules
 

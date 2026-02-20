@@ -22,6 +22,7 @@ func main() {
 	pollInterval := flag.Duration("poll-interval", envDurationOrDefault("NETCONTROL_POLL_INTERVAL", 0), "Policy polling interval override (e.g. 30s, 1m)")
 	httpTimeout := flag.Duration("http-timeout", envDurationOrDefault("NETCONTROL_HTTP_TIMEOUT", 15*time.Second), "HTTP timeout")
 	runOnce := flag.Bool("once", envBoolOrDefault("NETCONTROL_RUN_ONCE", false), "Run one polling cycle then exit")
+	forceApply := flag.Bool("force-apply", envBoolOrDefault("NETCONTROL_FORCE_APPLY", false), "Force one policy apply even when policy_id is unchanged")
 	flag.Parse()
 
 	if strings.TrimSpace(*hostname) == "" {
@@ -42,6 +43,7 @@ func main() {
 		StateFile:       *stateFile,
 		HTTPTimeout:     *httpTimeout,
 		RunOnce:         *runOnce,
+		ForceApply:      *forceApply,
 	}
 
 	if cfg.NftMode == "" {

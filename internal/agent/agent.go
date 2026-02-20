@@ -30,14 +30,16 @@ type Config struct {
 	StateFile       string
 	HTTPTimeout     time.Duration
 	RunOnce         bool
+	ForceApply      bool
 }
 
 type registrationState struct {
-	AgentID      string
-	AccessToken  string
-	RefreshToken string
-	PollInterval time.Duration
-	LastPolicyID string
+	AgentID           string
+	AccessToken       string
+	RefreshToken      string
+	PollInterval      time.Duration
+	LastPolicyID      string
+	ForceApplyPending bool
 }
 
 func Run(ctx context.Context, cfg Config) error {
@@ -60,6 +62,7 @@ func Run(ctx context.Context, cfg Config) error {
 	if cfg.PollInterval > 0 {
 		state.PollInterval = cfg.PollInterval
 	}
+	state.ForceApplyPending = cfg.ForceApply
 	if state.PollInterval <= 0 {
 		state.PollInterval = 60 * time.Second
 	}
@@ -134,12 +137,33 @@ func runPollCycle(ctx context.Context, cfg Config, state *registrationState) err
 		return fmt.Errorf("policy pull failed: %w", err)
 	}
 	if unchanged {
-		if state.LastPolicyID != "" {
-			log.Printf("policy unchanged policy_id=%s (no apply needed)", state.LastPolicyID)
-		} else {
-			log.Printf("policy unchanged (no apply needed)")
+		if !state.ForceApplyPending {
+			if state.LastPolicyID != "" {
+				log.Printf("policy unchanged policy_id=%s (no apply needed)", state.LastPolicyID)
+			} else {
+				log.Printf("policy unchanged (no apply needed)")
+			}
+			return nil
 		}
-		return nil
+
+		log.Printf("policy unchanged but force-apply requested; fetching full policy for re-apply")
+		policy, unchanged, err = pullPolicy(ctx, cfg, state.AccessToken, "")
+		if errors.Is(err, errUnauthorized) {
+			if refreshErr := refreshAccessToken(ctx, cfg, state); refreshErr != nil {
+				return fmt.Errorf("%w: force-apply pull unauthorized and refresh failed: %v", errSessionInvalid, refreshErr)
+			}
+			policy, unchanged, err = pullPolicy(ctx, cfg, state.AccessToken, "")
+			if errors.Is(err, errAgentNotFound) {
+				return fmt.Errorf("%w: control plane does not recognize refreshed session during force-apply", errSessionInvalid)
+			}
+		}
+		if err != nil {
+			return fmt.Errorf("force-apply pull failed: %w", err)
+		}
+		if unchanged {
+			return fmt.Errorf("force-apply failed: control plane returned not modified unexpectedly")
+		}
+		state.ForceApplyPending = false
 	}
 
 	report := processPolicy(state.AgentID, cfg, policy)
