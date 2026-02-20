@@ -91,7 +91,7 @@ Notes:
 - Agent credentials are now persisted to `NETCONTROL_STATE_FILE`, so restarts should reuse saved tokens instead of re-registering.
 - Control Plane state is now persisted in SQLite (`NETCONTROL_DB_PATH`), so registered agents survive Control Plane restarts.
 - `NFT_MODE` is supported as a legacy alias, but `NETCONTROL_NFT_MODE` takes precedence.
-- Control Plane policy now includes SSH allow rules for LAN CIDRs (configurable with env vars below).
+- Control Plane policy now includes SSH and API (TCP/8080) allow rules for LAN CIDRs (configurable with env vars below).
 
 ### SSH safety / LAN allow rules
 
@@ -101,11 +101,13 @@ For POC, rules are generated in code at:
 Control Plane env vars:
 - `NETCONTROL_SSH_ALLOW_CIDRS` (default: `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`)
 - `NETCONTROL_SSH_PORT` (default: `22`)
+- `NETCONTROL_API_ALLOW_CIDRS` (default: `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`)
+- `NETCONTROL_CONTROL_PLANE_API_PORT` (default: `8080`)
 
 Example (your LAN only):
 
 ```bash
-NETCONTROL_SSH_ALLOW_CIDRS=192.168.1.0/24 NETCONTROL_SSH_PORT=22 go run ./cmd/controlplane
+NETCONTROL_SSH_ALLOW_CIDRS=192.168.1.0/24 NETCONTROL_SSH_PORT=22 NETCONTROL_API_ALLOW_CIDRS=192.168.1.0/24 NETCONTROL_CONTROL_PLANE_API_PORT=8080 go run ./cmd/controlplane
 ```
 
 ## Agent systemd service (optional)

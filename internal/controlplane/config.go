@@ -18,6 +18,8 @@ type Config struct {
 	RefreshTokenTTL  time.Duration
 	SSHAllowCIDRs    []string
 	SSHPort          int
+	APIAllowCIDRs    []string
+	APIPort          int
 	Version          string
 }
 
@@ -32,6 +34,8 @@ func LoadConfig() Config {
 		RefreshTokenTTL:  envDurationOrDefault("NETCONTROL_JWT_REFRESH_EXPIRY", 24*time.Hour),
 		SSHAllowCIDRs:    parseCSV(envOrDefault("NETCONTROL_SSH_ALLOW_CIDRS", "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16")),
 		SSHPort:          envIntOrDefault("NETCONTROL_SSH_PORT", 22),
+		APIAllowCIDRs:    parseCSV(envOrDefault("NETCONTROL_API_ALLOW_CIDRS", "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16")),
+		APIPort:          envIntOrDefault("NETCONTROL_CONTROL_PLANE_API_PORT", 8080),
 		Version:          envOrDefault("NETCONTROL_VERSION", "0.1.0-poc"),
 		ActivationTokens: parseActivationTokens(envOrDefault("NETCONTROL_ACTIVATION_TOKENS", "act_demo_token")),
 	}
@@ -41,6 +45,9 @@ func LoadConfig() Config {
 	}
 	if cfg.SSHPort <= 0 || cfg.SSHPort > 65535 {
 		cfg.SSHPort = 22
+	}
+	if cfg.APIPort <= 0 || cfg.APIPort > 65535 {
+		cfg.APIPort = 8080
 	}
 
 	return cfg

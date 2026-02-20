@@ -272,6 +272,12 @@ func (s *Server) buildPolicy(agentID string) shared.Policy {
 			Protocol: "tcp",
 			Ports:    []string{fmt.Sprintf("%d", s.cfg.SSHPort)},
 		},
+		{
+			ID:       "svc_control_plane_api",
+			Name:     "Control Plane API",
+			Protocol: "tcp",
+			Ports:    []string{fmt.Sprintf("%d", s.cfg.APIPort)},
+		},
 	}
 
 	rules := []shared.Rule{
@@ -325,8 +331,36 @@ func (s *Server) buildPolicy(agentID string) shared.Policy {
 		})
 	}
 
+	for idx, cidr := range s.cfg.APIAllowCIDRs {
+		cleanCIDR := strings.TrimSpace(cidr)
+		if cleanCIDR == "" {
+			continue
+		}
+
+		rules = append(rules, shared.Rule{
+			ID:       fmt.Sprintf("rule-allow-api-lan-%d", idx+1),
+			Priority: 30 + idx,
+			Table:    "inet",
+			Chain:    "input",
+			Source: shared.ObjectRef{
+				Type:  "network",
+				Value: cleanCIDR,
+			},
+			Destination: shared.ObjectRef{
+				Type:  "any",
+				Value: "",
+			},
+			Service: shared.ObjectRef{
+				Type:  "object",
+				Value: "svc_control_plane_api",
+			},
+			Action:      "accept",
+			Description: "Allow Control Plane API from LAN",
+		})
+	}
+
 	policyHash := fnv.New32a()
-	_, _ = policyHash.Write([]byte(fmt.Sprintf("ssh_port=%d;cidrs=%s;v=2", s.cfg.SSHPort, strings.Join(s.cfg.SSHAllowCIDRs, ","))))
+	_, _ = policyHash.Write([]byte(fmt.Sprintf("ssh_port=%d;ssh_cidrs=%s;api_port=%d;api_cidrs=%s;v=3", s.cfg.SSHPort, strings.Join(s.cfg.SSHAllowCIDRs, ","), s.cfg.APIPort, strings.Join(s.cfg.APIAllowCIDRs, ","))))
 	policyID := fmt.Sprintf("poc-policy-%x", policyHash.Sum32())
 
 	return shared.Policy{
