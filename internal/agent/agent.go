@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -27,11 +28,15 @@ type Config struct {
 	NftMode         string
 	BackupDir       string
 	HTTPTimeout     time.Duration
+	RunOnce         bool
 }
 
 type registrationState struct {
-	AgentID     string
-	AccessToken string
+	AgentID      string
+	AccessToken  string
+	RefreshToken string
+	PollInterval time.Duration
+	LastPolicyID string
 }
 
 func Run(ctx context.Context, cfg Config) error {
@@ -39,8 +44,47 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return fmt.Errorf("registration failed: %w", err)
 	}
+	if cfg.PollInterval > 0 {
+		state.PollInterval = cfg.PollInterval
+	}
+	if state.PollInterval <= 0 {
+		state.PollInterval = 60 * time.Second
+	}
 
-	policy, unchanged, err := pullPolicy(ctx, cfg, state.AccessToken, "")
+	if cfg.RunOnce {
+		return runPollCycle(ctx, cfg, &state)
+	}
+
+	log.Printf("agent polling loop started interval=%s", state.PollInterval)
+	if err := runPollCycle(ctx, cfg, &state); err != nil {
+		log.Printf("poll cycle failed: %v", err)
+	}
+
+	ticker := time.NewTicker(state.PollInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			if err := runPollCycle(ctx, cfg, &state); err != nil {
+				log.Printf("poll cycle failed: %v", err)
+			}
+		}
+	}
+}
+
+var errUnauthorized = errors.New("unauthorized")
+
+func runPollCycle(ctx context.Context, cfg Config, state *registrationState) error {
+	policy, unchanged, err := pullPolicy(ctx, cfg, state.AccessToken, state.LastPolicyID)
+	if errors.Is(err, errUnauthorized) {
+		if refreshErr := refreshAccessToken(ctx, cfg, state); refreshErr != nil {
+			return fmt.Errorf("policy pull unauthorized and refresh failed: %w", refreshErr)
+		}
+		policy, unchanged, err = pullPolicy(ctx, cfg, state.AccessToken, state.LastPolicyID)
+	}
 	if err != nil {
 		return fmt.Errorf("policy pull failed: %w", err)
 	}
@@ -48,6 +92,24 @@ func Run(ctx context.Context, cfg Config) error {
 		return nil
 	}
 
+	report := processPolicy(state.AgentID, cfg, policy)
+	if err := sendStatus(ctx, cfg, state.AccessToken, report); errors.Is(err, errUnauthorized) {
+		if refreshErr := refreshAccessToken(ctx, cfg, state); refreshErr != nil {
+			return fmt.Errorf("status report unauthorized and refresh failed: %w", refreshErr)
+		}
+		if retryErr := sendStatus(ctx, cfg, state.AccessToken, report); retryErr != nil {
+			return fmt.Errorf("status report retry failed: %w", retryErr)
+		}
+	} else if err != nil {
+		return fmt.Errorf("status report failed: %w", err)
+	}
+
+	state.LastPolicyID = policy.PolicyID
+	log.Printf("policy processed policy_id=%s status=%s", report.PolicyID, report.Status)
+	return nil
+}
+
+func processPolicy(agentID string, cfg Config, policy shared.Policy) shared.StatusReport {
 	validationErr := validatePolicy(policy)
 	checksum := ""
 	applyErrors := make([]shared.StatusError, 0)
@@ -75,7 +137,7 @@ func Run(ctx context.Context, cfg Config) error {
 	execMS := int(time.Since(startApply).Milliseconds())
 
 	report := shared.StatusReport{
-		AgentID:   state.AgentID,
+		AgentID:   agentID,
 		PolicyID:  policy.PolicyID,
 		Timestamp: time.Now().UTC().Format(time.RFC3339),
 		Status:    "success",
@@ -94,12 +156,7 @@ func Run(ctx context.Context, cfg Config) error {
 		report.Metrics.RulesFailed = len(policy.Rules)
 		report.Metrics.RulesApplied = 0
 	}
-
-	if err := sendStatus(ctx, cfg, state.AccessToken, report); err != nil {
-		return fmt.Errorf("status report failed: %w", err)
-	}
-
-	return nil
+	return report
 }
 
 func register(ctx context.Context, cfg Config) (registrationState, error) {
@@ -148,9 +205,16 @@ func register(ctx context.Context, cfg Config) (registrationState, error) {
 		return registrationState{}, err
 	}
 
+	pollInterval := 60 * time.Second
+	if regResp.PollIntervalSeconds > 0 {
+		pollInterval = time.Duration(regResp.PollIntervalSeconds) * time.Second
+	}
+
 	return registrationState{
-		AgentID:     regResp.AgentID,
-		AccessToken: regResp.AccessToken,
+		AgentID:      regResp.AgentID,
+		AccessToken:  regResp.AccessToken,
+		RefreshToken: regResp.RefreshToken,
+		PollInterval: pollInterval,
 	}, nil
 }
 
@@ -176,6 +240,9 @@ func pullPolicy(ctx context.Context, cfg Config, accessToken, lastPolicyID strin
 	if resp.StatusCode == http.StatusNotModified {
 		return shared.Policy{}, true, nil
 	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		return shared.Policy{}, false, errUnauthorized
+	}
 	if resp.StatusCode != http.StatusOK {
 		payload, _ := io.ReadAll(resp.Body)
 		return shared.Policy{}, false, fmt.Errorf("unexpected pull status %d: %s", resp.StatusCode, string(payload))
@@ -187,6 +254,53 @@ func pullPolicy(ctx context.Context, cfg Config, accessToken, lastPolicyID strin
 	}
 
 	return policy, false, nil
+}
+
+func refreshAccessToken(ctx context.Context, cfg Config, state *registrationState) error {
+	if state.RefreshToken == "" {
+		return errors.New("missing refresh token")
+	}
+
+	reqBody, err := json.Marshal(shared.RefreshRequest{
+		RefreshToken: state.RefreshToken,
+	})
+	if err != nil {
+		return err
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(cfg.ControlPlaneURL, "/")+"/v1/auth/refresh", bytes.NewReader(reqBody))
+	if err != nil {
+		return err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	client := &http.Client{Timeout: cfg.HTTPTimeout}
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusUnauthorized {
+		payload, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("refresh rejected: %s", string(payload))
+	}
+	if resp.StatusCode != http.StatusOK {
+		payload, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("unexpected refresh status %d: %s", resp.StatusCode, string(payload))
+	}
+
+	var refreshResp shared.RefreshResponse
+	if err := json.NewDecoder(resp.Body).Decode(&refreshResp); err != nil {
+		return err
+	}
+	if refreshResp.AccessToken == "" {
+		return errors.New("refresh response missing access_token")
+	}
+
+	state.AccessToken = refreshResp.AccessToken
+	log.Printf("access token refreshed agent_id=%s", state.AgentID)
+	return nil
 }
 
 func validatePolicy(policy shared.Policy) error {
@@ -288,6 +402,9 @@ func sendStatus(ctx context.Context, cfg Config, accessToken string, report shar
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusUnauthorized {
+		return errUnauthorized
+	}
 	if resp.StatusCode != http.StatusOK {
 		payload, _ := io.ReadAll(resp.Body)
 		return fmt.Errorf("unexpected status report response %d: %s", resp.StatusCode, string(payload))

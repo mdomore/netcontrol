@@ -39,6 +39,14 @@ func parseBearerToken(authHeader string) (string, error) {
 }
 
 func validateAccessToken(secret, rawToken string, now time.Time) (*TokenClaims, error) {
+	return validateToken(secret, rawToken, "access", now)
+}
+
+func validateRefreshToken(secret, rawToken string, now time.Time) (*TokenClaims, error) {
+	return validateToken(secret, rawToken, "refresh", now)
+}
+
+func validateToken(secret, rawToken, expectedType string, now time.Time) (*TokenClaims, error) {
 	claims := &TokenClaims{}
 	token, err := jwt.ParseWithClaims(rawToken, claims, func(t *jwt.Token) (any, error) {
 		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
@@ -52,8 +60,8 @@ func validateAccessToken(secret, rawToken string, now time.Time) (*TokenClaims, 
 	if !token.Valid {
 		return nil, errors.New("invalid token")
 	}
-	if claims.Type != "access" {
-		return nil, errors.New("token is not an access token")
+	if claims.Type != expectedType {
+		return nil, fmt.Errorf("token is not a %s token", expectedType)
 	}
 	if claims.ExpiresAt == nil || claims.ExpiresAt.Time.Before(now) {
 		return nil, errors.New("token expired")

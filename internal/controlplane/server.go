@@ -36,6 +36,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/health", s.handleHealth)
 	s.mux.HandleFunc("/v1/health", s.handleHealth)
 	s.mux.HandleFunc("/v1/auth/register", s.handleRegister)
+	s.mux.HandleFunc("/v1/auth/refresh", s.handleRefresh)
 	s.mux.HandleFunc("/v1/config/pull", s.handleConfigPull)
 	s.mux.HandleFunc("/v1/status/report", s.handleStatusReport)
 }
@@ -118,6 +119,47 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	log.Printf("registered agent hostname=%s agent_id=%s", req.Hostname, agent.ID)
 }
 
+func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed", nil)
+		return
+	}
+
+	var req shared.RefreshRequest
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_PAYLOAD", "invalid refresh payload", map[string]any{"error": err.Error()})
+		return
+	}
+	if req.RefreshToken == "" {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_PAYLOAD", "refresh_token is required", nil)
+		return
+	}
+
+	claims, err := validateRefreshToken(s.cfg.JWTSecret, req.RefreshToken, time.Now().UTC())
+	if err != nil {
+		writeAPIError(w, http.StatusUnauthorized, "INVALID_TOKEN", "refresh token validation failed", map[string]any{"error": err.Error()})
+		return
+	}
+	if !s.store.AgentExists(claims.Subject) {
+		writeAPIError(w, http.StatusNotFound, "AGENT_NOT_FOUND", "agent is not registered", nil)
+		return
+	}
+
+	now := time.Now().UTC()
+	accessToken, err := issueToken(s.cfg.JWTSecret, "access", claims.Subject, claims.OrgID, s.cfg.AccessTokenTTL, now)
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to issue access token", nil)
+		return
+	}
+
+	s.store.TouchAgent(claims.Subject)
+	writeJSON(w, http.StatusOK, shared.RefreshResponse{
+		AccessToken: accessToken,
+		ExpiresAt:   now.Add(s.cfg.AccessTokenTTL).Format(time.RFC3339),
+	})
+	log.Printf("refreshed access token agent_id=%s", claims.Subject)
+}
+
 func (s *Server) handleConfigPull(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed", nil)
@@ -138,10 +180,12 @@ func (s *Server) handleConfigPull(w http.ResponseWriter, r *http.Request) {
 	policy := s.buildPolicy(claims.Subject)
 	if lastPolicyID := r.URL.Query().Get("last_policy_id"); lastPolicyID != "" && lastPolicyID == policy.PolicyID {
 		w.WriteHeader(http.StatusNotModified)
+		log.Printf("config unchanged agent_id=%s policy_id=%s", claims.Subject, policy.PolicyID)
 		return
 	}
 
 	writeJSON(w, http.StatusOK, policy)
+	log.Printf("config served agent_id=%s policy_id=%s", claims.Subject, policy.PolicyID)
 }
 
 func (s *Server) handleStatusReport(w http.ResponseWriter, r *http.Request) {
@@ -180,6 +224,7 @@ func (s *Server) handleStatusReport(w http.ResponseWriter, r *http.Request) {
 		Received:  true,
 		Timestamp: time.Now().UTC().Format(time.RFC3339),
 	})
+	log.Printf("status received agent_id=%s policy_id=%s status=%s", report.AgentID, report.PolicyID, report.Status)
 }
 
 func (s *Server) authenticateAgent(w http.ResponseWriter, r *http.Request) (*TokenClaims, bool) {

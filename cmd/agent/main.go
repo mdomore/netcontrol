@@ -17,7 +17,9 @@ func main() {
 	hostname := flag.String("hostname", envOrDefault("NETCONTROL_AGENT_HOSTNAME", ""), "Agent hostname (auto-detected if empty)")
 	nftMode := flag.String("nft-mode", envOrDefault("NETCONTROL_NFT_MODE", "mock"), "nftables mode: mock, check, apply")
 	backupDir := flag.String("backup-dir", envOrDefault("NETCONTROL_BACKUP_PATH", "/tmp/netcontrol/backups"), "Backup directory")
+	pollInterval := flag.Duration("poll-interval", envDurationOrDefault("NETCONTROL_POLL_INTERVAL", 0), "Policy polling interval override (e.g. 30s, 1m)")
 	httpTimeout := flag.Duration("http-timeout", envDurationOrDefault("NETCONTROL_HTTP_TIMEOUT", 15*time.Second), "HTTP timeout")
+	runOnce := flag.Bool("once", envBoolOrDefault("NETCONTROL_RUN_ONCE", false), "Run one polling cycle then exit")
 	flag.Parse()
 
 	if strings.TrimSpace(*hostname) == "" {
@@ -32,9 +34,11 @@ func main() {
 		ControlPlaneURL: strings.TrimRight(*controlPlaneURL, "/"),
 		ActivationToken: *activationToken,
 		Hostname:        *hostname,
+		PollInterval:    *pollInterval,
 		NftMode:         strings.ToLower(strings.TrimSpace(*nftMode)),
 		BackupDir:       *backupDir,
 		HTTPTimeout:     *httpTimeout,
+		RunOnce:         *runOnce,
 	}
 
 	if cfg.NftMode == "" {
@@ -44,7 +48,11 @@ func main() {
 	if err := agent.Run(context.Background(), cfg); err != nil {
 		log.Fatalf("agent run failed: %v", err)
 	}
-	log.Printf("agent run completed successfully")
+	if cfg.RunOnce {
+		log.Printf("agent run completed successfully")
+	} else {
+		log.Printf("agent stopped")
+	}
 }
 
 func envOrDefault(key, fallback string) string {
@@ -62,7 +70,26 @@ func envDurationOrDefault(key string, fallback time.Duration) time.Duration {
 	}
 	v, err := time.ParseDuration(raw)
 	if err != nil {
-		return fallback
+		seconds, convErr := time.ParseDuration(raw + "s")
+		if convErr != nil {
+			return fallback
+		}
+		return seconds
 	}
 	return v
+}
+
+func envBoolOrDefault(key string, fallback bool) bool {
+	raw := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
+	if raw == "" {
+		return fallback
+	}
+	switch raw {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	default:
+		return fallback
+	}
 }

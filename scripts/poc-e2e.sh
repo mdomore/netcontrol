@@ -4,6 +4,7 @@ set -euo pipefail
 CONTROL_PLANE_URL="${CONTROL_PLANE_URL:-http://127.0.0.1:8080}"
 ACTIVATION_TOKEN="${ACTIVATION_TOKEN:-act_demo_token}"
 NFT_MODE="${NFT_MODE:-mock}"
+RUN_ONCE="${RUN_ONCE:-true}"
 
 BIN_DIR="/tmp/netcontrol-poc-bin"
 mkdir -p "${BIN_DIR}"
@@ -34,7 +35,8 @@ echo "[poc-e2e] running agent (mode=${NFT_MODE})..."
 "${BIN_DIR}/agent" \
   -control-plane-url "${CONTROL_PLANE_URL}" \
   -activation-token "${ACTIVATION_TOKEN}" \
-  -nft-mode "${NFT_MODE}"
+  -nft-mode "${NFT_MODE}" \
+  -once="${RUN_ONCE}"
 
 echo "[poc-e2e] success"
 echo "[poc-e2e] control-plane log: /tmp/netcontrol-controlplane.log"
