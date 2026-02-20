@@ -53,7 +53,7 @@ This document is the current POC status snapshot (updated after implementation w
 
 ## 3) Known limitations (not done yet)
 
-- Management CRUD API now supports token roles (write vs read-only), but still no user-level RBAC
+- Management CRUD API now supports token roles (write vs read-only), with basic write audit logs
 - No UI/dashboard
 - CRUD is GET/POST only (no PUT/DELETE yet)
 - No full policy promotion workflow (dev/staging/prod)
@@ -65,7 +65,7 @@ This document is the current POC status snapshot (updated after implementation w
 ## Priority 1 - Secure and harden management API
 - [x] Add auth for `/api/organizations/...` endpoints
 - [x] Add role checks for write operations
-- [ ] Add request audit logging for management changes
+- [x] Add request audit logging for management changes
 
 ## Priority 2 - Complete CRUD lifecycle
 - [ ] Add PUT/DELETE for network objects

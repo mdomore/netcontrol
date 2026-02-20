@@ -275,6 +275,20 @@ func (s *Server) handleStatusReport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleManagementAPI(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	orgID := managementOrgIDFromPath(r.URL.Path)
+	resource := managementResourceFromPath(r.URL.Path)
+	tokenFP := managementTokenFingerprint(r)
+	role := "unknown"
+
+	if isManagementWriteMethod(r.Method) {
+		sw := &statusWriter{ResponseWriter: w}
+		defer func() {
+			s.logManagementAuditEvent(r, orgID, resource, role, tokenFP, sw.statusCode(), time.Since(start))
+		}()
+		w = sw
+	}
+
 	role, ok := s.authenticateManagementAPI(w, r)
 	if !ok {
 		return
@@ -290,7 +304,7 @@ func (s *Server) handleManagementAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	orgID := parts[2]
+	orgID = parts[2]
 	if orgID != s.cfg.OrganizationID {
 		writeAPIError(w, http.StatusForbidden, "VALIDATION_ERROR", "organization not allowed", nil)
 		return
@@ -504,6 +518,101 @@ func isManagementWriteMethod(method string) bool {
 	default:
 		return true
 	}
+}
+
+func (s *Server) logManagementAuditEvent(r *http.Request, orgID, resource, role, tokenFingerprint string, statusCode int, duration time.Duration) {
+	log.Printf(
+		"management audit method=%s path=%s org=%s resource=%s role=%s token_fingerprint=%s remote=%s user_agent=%q status=%d duration_ms=%d",
+		r.Method,
+		r.URL.Path,
+		orgID,
+		resource,
+		role,
+		tokenFingerprint,
+		clientIPFromRequest(r),
+		r.UserAgent(),
+		statusCode,
+		duration.Milliseconds(),
+	)
+}
+
+func managementOrgIDFromPath(path string) string {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) >= 3 && parts[0] == "api" && parts[1] == "organizations" {
+		return parts[2]
+	}
+	return "unknown"
+}
+
+func managementResourceFromPath(path string) string {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) >= 5 && parts[0] == "api" && parts[1] == "organizations" && parts[3] == "objects" {
+		switch parts[4] {
+		case "network":
+			return "network_object"
+		case "service":
+			return "service_object"
+		}
+	}
+	if len(parts) >= 4 && parts[0] == "api" && parts[1] == "organizations" && parts[3] == "rules" {
+		return "rule"
+	}
+	return "unknown"
+}
+
+func managementTokenFingerprint(r *http.Request) string {
+	token := strings.TrimSpace(r.Header.Get("X-API-Key"))
+	if token == "" {
+		bearer, err := parseBearerToken(r.Header.Get("Authorization"))
+		if err != nil {
+			return "missing"
+		}
+		token = bearer
+	}
+	if token == "" {
+		return "missing"
+	}
+
+	hasher := fnv.New32a()
+	_, _ = hasher.Write([]byte(token))
+	return fmt.Sprintf("%08x", hasher.Sum32())
+}
+
+func clientIPFromRequest(r *http.Request) string {
+	xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For"))
+	if xff != "" {
+		first := strings.TrimSpace(strings.Split(xff, ",")[0])
+		if first != "" {
+			return first
+		}
+	}
+	return strings.TrimSpace(r.RemoteAddr)
+}
+
+type statusWriter struct {
+	http.ResponseWriter
+	status      int
+	wroteHeader bool
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	w.status = code
+	w.wroteHeader = true
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusWriter) Write(b []byte) (int, error) {
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+func (w *statusWriter) statusCode() int {
+	if w.status == 0 {
+		return http.StatusOK
+	}
+	return w.status
 }
 
 func (s *Server) buildPolicy(agentID string) shared.Policy {

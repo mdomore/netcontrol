@@ -135,6 +135,7 @@ With default org id:
 Role behavior:
 - Tokens in `NETCONTROL_MANAGEMENT_API_TOKENS`: read + write (`GET`, `POST`)
 - Tokens in `NETCONTROL_MANAGEMENT_API_READONLY_TOKENS`: read-only (`GET`), write methods return `403`
+- Management write requests are audit-logged by Control Plane (method/path/org/resource/role/status/client IP/latency)
 
 Examples:
 

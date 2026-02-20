@@ -2,9 +2,11 @@ package controlplane
 
 import (
 	"bytes"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -64,6 +66,45 @@ func TestManagementAPIWriteTokenCanWrite(t *testing.T) {
 
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("expected status %d, got %d", http.StatusCreated, rec.Code)
+	}
+}
+
+func TestManagementAPIWriteRequestAuditLog(t *testing.T) {
+	server := newTestServerForManagementAuth(t)
+
+	var logs bytes.Buffer
+	previousOutput := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() {
+		log.SetOutput(previousOutput)
+	})
+
+	payload := []byte(`{"name":"audit_net","type":"network","values":["192.168.2.0/24"]}`)
+	req := httptest.NewRequest(
+		http.MethodPost,
+		"/api/organizations/00000000-0000-0000-0000-000000000001/objects/network",
+		bytes.NewReader(payload),
+	)
+	req.Header.Set("Authorization", "Bearer write-token")
+	req.Header.Set("Content-Type", "application/json")
+	req.RemoteAddr = "192.168.1.77:54321"
+
+	rec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected status %d, got %d", http.StatusCreated, rec.Code)
+	}
+
+	auditLine := logs.String()
+	if !strings.Contains(auditLine, "management audit") {
+		t.Fatalf("expected audit log line, got: %q", auditLine)
+	}
+	if !strings.Contains(auditLine, "method=POST") || !strings.Contains(auditLine, "resource=network_object") {
+		t.Fatalf("expected method/resource details in audit log, got: %q", auditLine)
+	}
+	if !strings.Contains(auditLine, "status=201") || !strings.Contains(auditLine, "role=write") {
+		t.Fatalf("expected status/role details in audit log, got: %q", auditLine)
 	}
 }
 
