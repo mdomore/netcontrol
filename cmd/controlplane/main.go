@@ -13,7 +13,15 @@ import (
 
 func main() {
 	cfg := controlplane.LoadConfig()
-	server := controlplane.NewServer(cfg)
+	server, err := controlplane.NewServer(cfg)
+	if err != nil {
+		log.Fatalf("control-plane initialization failed: %v", err)
+	}
+	defer func() {
+		if closeErr := server.Close(); closeErr != nil {
+			log.Printf("control-plane store close error: %v", closeErr)
+		}
+	}()
 
 	httpServer := &http.Server{
 		Addr:              cfg.ListenAddr,

@@ -21,18 +21,30 @@ type Server struct {
 	mux   *http.ServeMux
 }
 
-func NewServer(cfg Config) *Server {
+func NewServer(cfg Config) (*Server, error) {
+	store, err := NewStore(cfg.DBPath, cfg.ActivationTokens)
+	if err != nil {
+		return nil, err
+	}
+
 	s := &Server{
 		cfg:   cfg,
-		store: NewStore(cfg.ActivationTokens),
+		store: store,
 		mux:   http.NewServeMux(),
 	}
 	s.registerRoutes()
-	return s
+	return s, nil
 }
 
 func (s *Server) Handler() http.Handler {
 	return s.mux
+}
+
+func (s *Server) Close() error {
+	if s == nil || s.store == nil {
+		return nil
+	}
+	return s.store.Close()
 }
 
 func (s *Server) registerRoutes() {

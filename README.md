@@ -84,10 +84,12 @@ Useful environment variables:
 - `NETCONTROL_NFT_MODE` (`mock`, `check`, or `apply`; default: `mock`)
 - `NETCONTROL_RUN_ONCE` (`true` for one cycle, `false` for daemon mode)
 - `NETCONTROL_STATE_FILE` (default: `~/.netcontrol/agent-state.json`)
+- `NETCONTROL_DB_PATH` for Control Plane SQLite DB (default: `./netcontrol.db`)
 
 Notes:
 - Activation tokens are single-use by design.
 - Agent credentials are now persisted to `NETCONTROL_STATE_FILE`, so restarts should reuse saved tokens instead of re-registering.
+- Control Plane state is now persisted in SQLite (`NETCONTROL_DB_PATH`), so registered agents survive Control Plane restarts.
 - `NFT_MODE` is supported as a legacy alias, but `NETCONTROL_NFT_MODE` takes precedence.
 - Control Plane policy now includes SSH allow rules for LAN CIDRs (configurable with env vars below).
 

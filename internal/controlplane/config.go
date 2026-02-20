@@ -9,6 +9,7 @@ import (
 
 type Config struct {
 	ListenAddr       string
+	DBPath           string
 	JWTSecret        string
 	OrganizationID   string
 	ActivationTokens []string
@@ -23,6 +24,7 @@ type Config struct {
 func LoadConfig() Config {
 	cfg := Config{
 		ListenAddr:       envOrDefault("NETCONTROL_LISTEN_ADDR", ":8080"),
+		DBPath:           envOrDefault("NETCONTROL_DB_PATH", "./netcontrol.db"),
 		JWTSecret:        envOrDefault("NETCONTROL_JWT_SECRET", "dev-secret-change-me"),
 		OrganizationID:   envOrDefault("NETCONTROL_ORG_ID", "00000000-0000-0000-0000-000000000001"),
 		PollIntervalSec:  envIntOrDefault("NETCONTROL_POLL_INTERVAL", 60),
