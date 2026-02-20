@@ -35,10 +35,10 @@ Supported variables:
 
 ## Current scope
 
-The UI currently provides a foundation screen and project structure for upcoming implementation steps:
+The UI currently provides a working management interface:
 
 - token login/session flow
-- read-only pages (objects, rules, policy, diagnostics)
-- CRUD pages for objects/rules
-- lockout/conflict error surfacing
-- audit/events view
+- read-only pages (objects, rules, generated policy, diagnostics)
+- CRUD flows for network objects, service objects, and rules
+- clear surfacing for lockout/conflict errors (`LOCKOUT_RISK_DETECTED`, reference conflicts)
+- client-side audit/events timeline for auth/read/write actions

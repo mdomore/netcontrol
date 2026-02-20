@@ -248,9 +248,15 @@ curl -s -X POST "http://127.0.0.1:8080/v1/config/dry-run" \
   -d '{"agent_id":"dry-run-test","include_policy":true}' | python3 -m json.tool
 ```
 
-## UI Foundation (Priority 4)
+## UI Management Interface (Priority 4)
 
-UI scaffold is available in `ui/` using React + TypeScript + Vite.
+UI is available in `ui/` using React + TypeScript + Vite, with:
+
+- token login/session flow
+- read-only views for objects, rules, generated policy, and diagnostics
+- CRUD flows for network/service objects and rules
+- lockout/conflict error surfacing (`LOCKOUT_RISK_DETECTED`, reference conflicts)
+- basic audit/events timeline
 
 Quick start:
 

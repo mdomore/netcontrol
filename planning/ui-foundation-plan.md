@@ -32,10 +32,10 @@ ui/
 - `VITE_NETCONTROL_API_BASE_URL` (default: `http://127.0.0.1:8080`)
 - `VITE_NETCONTROL_ORG_ID` (default: `00000000-0000-0000-0000-000000000001`)
 
-## Next UI implementation sequence
+## Implementation status
 
-1. Token login/session storage and request auth injection
-2. Read-only pages for objects/rules/policy/diagnostics
-3. CRUD forms and optimistic refresh flows
-4. Conflict/lockout error UX (`CONFLICT`, `LOCKOUT_RISK_DETECTED`)
-5. Audit/event timeline page
+- [x] Token login/session storage and request auth injection
+- [x] Read-only pages for objects/rules/policy/diagnostics
+- [x] CRUD forms and refresh flows
+- [x] Conflict/lockout error UX (`CONFLICT`, `LOCKOUT_RISK_DETECTED`)
+- [x] Audit/event timeline page

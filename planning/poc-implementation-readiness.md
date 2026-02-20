@@ -41,9 +41,12 @@ This document is the current POC status snapshot (updated after implementation w
 - [x] Basic operational support:
   - agent systemd template (`deploy/systemd/`)
   - improved apply lifecycle logs
-- [x] UI foundation:
-  - React + TypeScript + Vite scaffold in `ui/`
-  - initial frontend project structure and runtime config wiring
+- [x] UI management interface:
+  - token login/session flow for management API usage
+  - read-only views for objects, rules, generated policy, diagnostics
+  - CRUD flows for network objects, service objects, and rules
+  - explicit lockout/conflict error surfacing
+  - basic client-side audit/events timeline
 
 ### Current recommended topology
 - Control Plane on dedicated Linux VM
@@ -53,7 +56,7 @@ This document is the current POC status snapshot (updated after implementation w
 
 ## 2) In scope for current POC
 
-- API-driven policy management without UI
+- API-driven policy management, now with a basic UI layer
 - Linux-only agent with nftables
 - Single-org default flow (org id from env)
 - Safety-first defaults to avoid lockout in common LAN setups
@@ -61,7 +64,7 @@ This document is the current POC status snapshot (updated after implementation w
 ## 3) Known limitations (not done yet)
 
 - Management CRUD API now supports token roles (write vs read-only), with basic write audit logs
-- UI scaffold exists, but no functional dashboard workflows yet
+- UI now supports token login, read views, CRUD, conflict surfacing, and client-side event timeline, but remains a basic single-page interface
 - CRUD now supports GET/POST/PUT/DELETE for network objects, service objects, and rules
 - No full policy promotion workflow (dev/staging/prod)
 - No comprehensive automated integration test suite
@@ -90,8 +93,8 @@ This document is the current POC status snapshot (updated after implementation w
 - [x] Add login/auth flow for management API token usage in UI
 - [x] Build read-only views (objects, rules, generated policy, diagnostics)
 - [x] Build CRUD flows for network/service objects and rules
-- [ ] Surface lockout/validation conflicts clearly in UI (`LOCKOUT_RISK_DETECTED`, reference conflicts)
-- [ ] Add basic audit/events view for management changes
+- [x] Surface lockout/validation conflicts clearly in UI (`LOCKOUT_RISK_DETECTED`, reference conflicts)
+- [x] Add basic audit/events view for management changes
 
 ## Priority 5 - Operations quality
 - [ ] Add control-plane systemd service template

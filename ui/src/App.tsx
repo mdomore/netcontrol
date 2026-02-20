@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useState,
+  type Dispatch,
+  type ReactNode,
+  type SetStateAction,
+} from 'react'
 import './App.css'
 import { appConfig } from './app/config'
 import { ApiRequestError, apiRequest } from './lib/api'
@@ -56,7 +63,24 @@ interface RuleFormState {
   description: string
 }
 
+interface UIErrorState {
+  code: string
+  message: string
+  details?: Record<string, unknown>
+}
+
+interface AuditEvent {
+  id: string
+  timestamp: string
+  category: 'auth' | 'read' | 'write'
+  action: string
+  status: 'success' | 'error' | 'info'
+  message: string
+  code?: string
+}
+
 const storageKey = 'netcontrol-ui-session'
+const auditStorageKey = 'netcontrol-ui-audit-events'
 const defaultRuleFormState: RuleFormState = {
   id: null,
   priority: '200',
@@ -92,8 +116,9 @@ function App() {
   const [readOnlyError, setReadOnlyError] = useState<string | null>(null)
   const [lastRefreshAt, setLastRefreshAt] = useState<string | null>(null)
   const [isMutating, setIsMutating] = useState(false)
-  const [mutationError, setMutationError] = useState<string | null>(null)
+  const [mutationError, setMutationError] = useState<UIErrorState | null>(null)
   const [mutationSuccess, setMutationSuccess] = useState<string | null>(null)
+  const [auditEvents, setAuditEvents] = useState<AuditEvent[]>(() => readAuditEvents())
 
   const [networkForm, setNetworkForm] = useState<NetworkFormState>({
     id: null,
@@ -111,10 +136,18 @@ function App() {
   })
   const [ruleForm, setRuleForm] = useState<RuleFormState>(defaultRuleFormState)
 
-  const nextMilestones = [
-    'Add clear handling for LOCKOUT_RISK_DETECTED and reference conflicts',
-    'Add management audit/events view',
-  ]
+  function addAuditEvent(
+    event: Omit<AuditEvent, 'id' | 'timestamp'>,
+  ): void {
+    setAuditEvents((current) => [
+      {
+        id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
+        timestamp: new Date().toISOString(),
+        ...event,
+      },
+      ...current,
+    ].slice(0, 250))
+  }
 
   async function handleLogin(): Promise<void> {
     setLoginError(null)
@@ -142,11 +175,30 @@ function App() {
       })
       setSession(candidateSession)
       writeStoredSession(candidateSession)
+      addAuditEvent({
+        category: 'auth',
+        action: 'login',
+        status: 'success',
+        message: 'Token verified and UI session started.',
+      })
     } catch (error) {
       if (error instanceof ApiRequestError) {
         setLoginError(`${error.code}: ${error.message}`)
+        addAuditEvent({
+          category: 'auth',
+          action: 'login',
+          status: 'error',
+          code: error.code,
+          message: error.message,
+        })
       } else {
         setLoginError('failed to verify token against control plane')
+        addAuditEvent({
+          category: 'auth',
+          action: 'login',
+          status: 'error',
+          message: 'Failed to verify token against control plane.',
+        })
       }
     } finally {
       setIsLoggingIn(false)
@@ -170,6 +222,12 @@ function App() {
     setDiagnostics(null)
     setDryRun(null)
     setActiveView('objects')
+    addAuditEvent({
+      category: 'auth',
+      action: 'logout',
+      status: 'info',
+      message: 'UI session cleared.',
+    })
   }
 
   const refreshReadOnlyData = useCallback(async (): Promise<void> => {
@@ -221,11 +279,30 @@ function App() {
       setDiagnostics(diagnosticsResp)
       setDryRun(dryRunResp)
       setLastRefreshAt(new Date().toISOString())
+      addAuditEvent({
+        category: 'read',
+        action: 'refresh_read_only',
+        status: 'success',
+        message: `Loaded ${networkResp.items.length} network objects, ${serviceResp.items.length} service objects, and ${rulesResp.items.length} rules.`,
+      })
     } catch (error) {
       if (error instanceof ApiRequestError) {
         setReadOnlyError(`${error.code}: ${error.message}`)
+        addAuditEvent({
+          category: 'read',
+          action: 'refresh_read_only',
+          status: 'error',
+          code: error.code,
+          message: error.message,
+        })
       } else {
         setReadOnlyError('failed to load read-only control-plane data')
+        addAuditEvent({
+          category: 'read',
+          action: 'refresh_read_only',
+          status: 'error',
+          message: 'Failed to load read-only control-plane data.',
+        })
       }
     } finally {
       setIsRefreshing(false)
@@ -238,13 +315,20 @@ function App() {
     }
   }, [session, refreshReadOnlyData])
 
+  useEffect(() => {
+    writeAuditEvents(auditEvents)
+  }, [auditEvents])
+
   async function submitNetworkObject(): Promise<void> {
     if (session === null) {
       return
     }
     const values = parseListInput(networkForm.valuesText)
     if (networkForm.name.trim() === '' || values.length === 0) {
-      setMutationError('Network object requires name and at least one value.')
+      setMutationError({
+        code: 'VALIDATION_ERROR',
+        message: 'Network object requires name and at least one value.',
+      })
       setMutationSuccess(null)
       return
     }
@@ -260,12 +344,17 @@ function App() {
     setIsMutating(true)
     setMutationError(null)
     setMutationSuccess(null)
+    const method = networkForm.id === null ? 'POST' : 'PUT'
+    const path =
+      networkForm.id === null
+        ? `/api/organizations/${encodeURIComponent(session.organizationId)}/objects/network`
+        : `/api/organizations/${encodeURIComponent(session.organizationId)}/objects/network/${encodeURIComponent(networkForm.id)}`
     try {
       if (networkForm.id === null) {
         await apiRequest({
           session,
           method: 'POST',
-          path: `/api/organizations/${encodeURIComponent(session.organizationId)}/objects/network`,
+          path,
           body: payload,
         })
         setMutationSuccess('Network object created.')
@@ -273,15 +362,29 @@ function App() {
         await apiRequest({
           session,
           method: 'PUT',
-          path: `/api/organizations/${encodeURIComponent(session.organizationId)}/objects/network/${encodeURIComponent(networkForm.id)}`,
+          path,
           body: payload,
         })
         setMutationSuccess('Network object updated.')
       }
+      addAuditEvent({
+        category: 'write',
+        action: networkForm.id === null ? 'create_network_object' : 'update_network_object',
+        status: 'success',
+        message: `${method} ${path}`,
+      })
       resetNetworkForm()
       await refreshReadOnlyData()
     } catch (error) {
-      setMutationError(formatMutationError(error))
+      const uiError = toUIErrorState(error)
+      setMutationError(uiError)
+      addAuditEvent({
+        category: 'write',
+        action: networkForm.id === null ? 'create_network_object' : 'update_network_object',
+        status: 'error',
+        code: uiError.code,
+        message: `${method} ${path}: ${uiError.message}`,
+      })
     } finally {
       setIsMutating(false)
     }
@@ -297,19 +400,34 @@ function App() {
     setIsMutating(true)
     setMutationError(null)
     setMutationSuccess(null)
+    const path = `/api/organizations/${encodeURIComponent(session.organizationId)}/objects/network/${encodeURIComponent(id)}`
     try {
       await apiRequest<void>({
         session,
         method: 'DELETE',
-        path: `/api/organizations/${encodeURIComponent(session.organizationId)}/objects/network/${encodeURIComponent(id)}`,
+        path,
       })
       if (networkForm.id === id) {
         resetNetworkForm()
       }
       setMutationSuccess('Network object deleted.')
+      addAuditEvent({
+        category: 'write',
+        action: 'delete_network_object',
+        status: 'success',
+        message: `DELETE ${path}`,
+      })
       await refreshReadOnlyData()
     } catch (error) {
-      setMutationError(formatMutationError(error))
+      const uiError = toUIErrorState(error)
+      setMutationError(uiError)
+      addAuditEvent({
+        category: 'write',
+        action: 'delete_network_object',
+        status: 'error',
+        code: uiError.code,
+        message: `DELETE ${path}: ${uiError.message}`,
+      })
     } finally {
       setIsMutating(false)
     }
@@ -321,7 +439,10 @@ function App() {
     }
     const ports = parseListInput(serviceForm.portsText)
     if (serviceForm.name.trim() === '' || ports.length === 0) {
-      setMutationError('Service object requires name and at least one port.')
+      setMutationError({
+        code: 'VALIDATION_ERROR',
+        message: 'Service object requires name and at least one port.',
+      })
       setMutationSuccess(null)
       return
     }
@@ -337,12 +458,17 @@ function App() {
     setIsMutating(true)
     setMutationError(null)
     setMutationSuccess(null)
+    const method = serviceForm.id === null ? 'POST' : 'PUT'
+    const path =
+      serviceForm.id === null
+        ? `/api/organizations/${encodeURIComponent(session.organizationId)}/objects/service`
+        : `/api/organizations/${encodeURIComponent(session.organizationId)}/objects/service/${encodeURIComponent(serviceForm.id)}`
     try {
       if (serviceForm.id === null) {
         await apiRequest({
           session,
           method: 'POST',
-          path: `/api/organizations/${encodeURIComponent(session.organizationId)}/objects/service`,
+          path,
           body: payload,
         })
         setMutationSuccess('Service object created.')
@@ -350,15 +476,29 @@ function App() {
         await apiRequest({
           session,
           method: 'PUT',
-          path: `/api/organizations/${encodeURIComponent(session.organizationId)}/objects/service/${encodeURIComponent(serviceForm.id)}`,
+          path,
           body: payload,
         })
         setMutationSuccess('Service object updated.')
       }
+      addAuditEvent({
+        category: 'write',
+        action: serviceForm.id === null ? 'create_service_object' : 'update_service_object',
+        status: 'success',
+        message: `${method} ${path}`,
+      })
       resetServiceForm()
       await refreshReadOnlyData()
     } catch (error) {
-      setMutationError(formatMutationError(error))
+      const uiError = toUIErrorState(error)
+      setMutationError(uiError)
+      addAuditEvent({
+        category: 'write',
+        action: serviceForm.id === null ? 'create_service_object' : 'update_service_object',
+        status: 'error',
+        code: uiError.code,
+        message: `${method} ${path}: ${uiError.message}`,
+      })
     } finally {
       setIsMutating(false)
     }
@@ -374,19 +514,34 @@ function App() {
     setIsMutating(true)
     setMutationError(null)
     setMutationSuccess(null)
+    const path = `/api/organizations/${encodeURIComponent(session.organizationId)}/objects/service/${encodeURIComponent(id)}`
     try {
       await apiRequest<void>({
         session,
         method: 'DELETE',
-        path: `/api/organizations/${encodeURIComponent(session.organizationId)}/objects/service/${encodeURIComponent(id)}`,
+        path,
       })
       if (serviceForm.id === id) {
         resetServiceForm()
       }
       setMutationSuccess('Service object deleted.')
+      addAuditEvent({
+        category: 'write',
+        action: 'delete_service_object',
+        status: 'success',
+        message: `DELETE ${path}`,
+      })
       await refreshReadOnlyData()
     } catch (error) {
-      setMutationError(formatMutationError(error))
+      const uiError = toUIErrorState(error)
+      setMutationError(uiError)
+      addAuditEvent({
+        category: 'write',
+        action: 'delete_service_object',
+        status: 'error',
+        code: uiError.code,
+        message: `DELETE ${path}: ${uiError.message}`,
+      })
     } finally {
       setIsMutating(false)
     }
@@ -399,7 +554,10 @@ function App() {
 
     const priorityValue = Number.parseInt(ruleForm.priority, 10)
     if (Number.isNaN(priorityValue)) {
-      setMutationError('Rule priority must be a valid integer.')
+      setMutationError({
+        code: 'VALIDATION_ERROR',
+        message: 'Rule priority must be a valid integer.',
+      })
       setMutationSuccess(null)
       return
     }
@@ -428,12 +586,17 @@ function App() {
     setIsMutating(true)
     setMutationError(null)
     setMutationSuccess(null)
+    const method = ruleForm.id === null ? 'POST' : 'PUT'
+    const path =
+      ruleForm.id === null
+        ? `/api/organizations/${encodeURIComponent(session.organizationId)}/rules`
+        : `/api/organizations/${encodeURIComponent(session.organizationId)}/rules/${encodeURIComponent(ruleForm.id)}`
     try {
       if (ruleForm.id === null) {
         await apiRequest({
           session,
           method: 'POST',
-          path: `/api/organizations/${encodeURIComponent(session.organizationId)}/rules`,
+          path,
           body: payload,
         })
         setMutationSuccess('Rule created.')
@@ -441,15 +604,29 @@ function App() {
         await apiRequest({
           session,
           method: 'PUT',
-          path: `/api/organizations/${encodeURIComponent(session.organizationId)}/rules/${encodeURIComponent(ruleForm.id)}`,
+          path,
           body: payload,
         })
         setMutationSuccess('Rule updated.')
       }
+      addAuditEvent({
+        category: 'write',
+        action: ruleForm.id === null ? 'create_rule' : 'update_rule',
+        status: 'success',
+        message: `${method} ${path}`,
+      })
       resetRuleForm()
       await refreshReadOnlyData()
     } catch (error) {
-      setMutationError(formatMutationError(error))
+      const uiError = toUIErrorState(error)
+      setMutationError(uiError)
+      addAuditEvent({
+        category: 'write',
+        action: ruleForm.id === null ? 'create_rule' : 'update_rule',
+        status: 'error',
+        code: uiError.code,
+        message: `${method} ${path}: ${uiError.message}`,
+      })
     } finally {
       setIsMutating(false)
     }
@@ -465,19 +642,34 @@ function App() {
     setIsMutating(true)
     setMutationError(null)
     setMutationSuccess(null)
+    const path = `/api/organizations/${encodeURIComponent(session.organizationId)}/rules/${encodeURIComponent(id)}`
     try {
       await apiRequest<void>({
         session,
         method: 'DELETE',
-        path: `/api/organizations/${encodeURIComponent(session.organizationId)}/rules/${encodeURIComponent(id)}`,
+        path,
       })
       if (ruleForm.id === id) {
         resetRuleForm()
       }
       setMutationSuccess('Rule deleted.')
+      addAuditEvent({
+        category: 'write',
+        action: 'delete_rule',
+        status: 'success',
+        message: `DELETE ${path}`,
+      })
       await refreshReadOnlyData()
     } catch (error) {
-      setMutationError(formatMutationError(error))
+      const uiError = toUIErrorState(error)
+      setMutationError(uiError)
+      addAuditEvent({
+        category: 'write',
+        action: 'delete_rule',
+        status: 'error',
+        code: uiError.code,
+        message: `DELETE ${path}: ${uiError.message}`,
+      })
     } finally {
       setIsMutating(false)
     }
@@ -661,7 +853,10 @@ function App() {
       {mutationError !== null && (
         <section className="panel error-panel">
           <h2>Write operation failed</h2>
-          <p className="error-text">{mutationError}</p>
+          <p className="error-text">
+            {mutationError.code}: {mutationError.message}
+          </p>
+          {renderErrorDetails(mutationError)}
         </section>
       )}
 
@@ -1149,19 +1344,49 @@ function App() {
       {activeView === 'audit' && (
         <section className="panel">
           <h2>Audit/events</h2>
-          <p className="meta-text">
-            Basic audit/event timeline will be implemented in the next UI item.
-          </p>
+          <div className="action-row">
+            <button type="button" onClick={() => setAuditEvents([])}>
+              Clear events
+            </button>
+          </div>
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Timestamp</th>
+                <th>Category</th>
+                <th>Action</th>
+                <th>Status</th>
+                <th>Message</th>
+              </tr>
+            </thead>
+            <tbody>
+              {auditEvents.map((event) => (
+                <tr key={event.id}>
+                  <td>{event.timestamp}</td>
+                  <td>{event.category}</td>
+                  <td>{event.action}</td>
+                  <td>{event.status}</td>
+                  <td>
+                    {event.code !== undefined ? `${event.code}: ` : ''}
+                    {event.message}
+                  </td>
+                </tr>
+              ))}
+              {auditEvents.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="empty-cell">
+                    No events recorded yet.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
         </section>
       )}
 
       <section className="panel">
-        <h2>Remaining UI milestones</h2>
-        <ol>
-          {nextMilestones.map((item) => (
-            <li key={item}>{item}</li>
-          ))}
-        </ol>
+        <h2>Priority 4 status</h2>
+        <p className="meta-text">All Priority 4 UI items are now implemented.</p>
       </section>
     </main>
   )
@@ -1234,18 +1459,143 @@ function normalizeServiceProtocol(raw: string): 'tcp' | 'udp' | 'icmp' | 'all' {
   return 'tcp'
 }
 
-function formatMutationError(error: unknown): string {
-  if (error instanceof ApiRequestError) {
-    return `${error.code}: ${error.message}`
-  }
-  return 'write request failed'
-}
-
 function formatObjectRef(ref: { type: string; value: string }): string {
   if (ref.value.trim() === '') {
     return ref.type
   }
   return `${ref.type}:${ref.value}`
+}
+
+function toUIErrorState(error: unknown): UIErrorState {
+  if (error instanceof ApiRequestError) {
+    return {
+      code: error.code,
+      message: error.message,
+      details: error.details,
+    }
+  }
+  return {
+    code: 'REQUEST_FAILED',
+    message: 'write request failed',
+  }
+}
+
+function renderErrorDetails(error: UIErrorState): ReactNode {
+  const details = error.details
+  if (details === undefined) {
+    return null
+  }
+
+  if (error.code === 'LOCKOUT_RISK_DETECTED') {
+    const issuesRaw = details.issues
+    if (Array.isArray(issuesRaw) && issuesRaw.length > 0) {
+      return (
+        <div className="details-block">
+          <strong>Lockout prevention issues:</strong>
+          <ul>
+            {issuesRaw.map((issue, index) => {
+              if (typeof issue === 'object' && issue !== null) {
+                const message = 'message' in issue ? String(issue.message) : 'Unknown issue'
+                const field = 'field' in issue ? String(issue.field) : ''
+                return (
+                  <li key={`${message}-${index}`}>
+                    {message}
+                    {field !== '' ? ` (${field})` : ''}
+                  </li>
+                )
+              }
+              return <li key={index}>{String(issue)}</li>
+            })}
+          </ul>
+        </div>
+      )
+    }
+  }
+
+  if (error.code === 'CONFLICT') {
+    const refs = details.referencing_rule_ids
+    if (Array.isArray(refs) && refs.length > 0) {
+      return (
+        <div className="details-block">
+          <strong>Blocking references:</strong>
+          <ul>
+            {refs.map((ruleID, index) => (
+              <li key={`${String(ruleID)}-${index}`}>{String(ruleID)}</li>
+            ))}
+          </ul>
+        </div>
+      )
+    }
+  }
+
+  return (
+    <details className="details-block">
+      <summary>Raw error details</summary>
+      <pre className="json-block">{JSON.stringify(details, null, 2)}</pre>
+    </details>
+  )
+}
+
+function readAuditEvents(): AuditEvent[] {
+  const raw = localStorage.getItem(auditStorageKey)
+  if (raw === null) {
+    return []
+  }
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (!Array.isArray(parsed)) {
+      return []
+    }
+    return parsed
+      .map((item) => normalizeAuditEvent(item))
+      .filter((item): item is AuditEvent => item !== null)
+      .slice(0, 250)
+  } catch {
+    return []
+  }
+}
+
+function writeAuditEvents(events: AuditEvent[]): void {
+  localStorage.setItem(auditStorageKey, JSON.stringify(events.slice(0, 250)))
+}
+
+function normalizeAuditEvent(input: unknown): AuditEvent | null {
+  if (typeof input !== 'object' || input === null) {
+    return null
+  }
+  const item = input as Partial<AuditEvent>
+  if (
+    typeof item.id !== 'string' ||
+    typeof item.timestamp !== 'string' ||
+    typeof item.category !== 'string' ||
+    typeof item.action !== 'string' ||
+    typeof item.status !== 'string' ||
+    typeof item.message !== 'string'
+  ) {
+    return null
+  }
+  if (
+    item.category !== 'auth' &&
+    item.category !== 'read' &&
+    item.category !== 'write'
+  ) {
+    return null
+  }
+  if (item.status !== 'success' && item.status !== 'error' && item.status !== 'info') {
+    return null
+  }
+  if (item.code !== undefined && typeof item.code !== 'string') {
+    return null
+  }
+  return {
+    id: item.id,
+    timestamp: item.timestamp,
+    category: item.category,
+    action: item.action,
+    status: item.status,
+    message: item.message,
+    code: item.code,
+  }
 }
 
 export default App

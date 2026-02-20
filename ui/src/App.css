@@ -79,6 +79,14 @@
   background: #fff7f7;
 }
 
+.details-block {
+  margin-top: 0.65rem;
+}
+
+.details-block ul {
+  margin: 0.4rem 0 0.2rem 1rem;
+}
+
 .success-panel {
   border-color: #bbf7d0;
   background: #f0fdf4;
