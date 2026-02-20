@@ -87,7 +87,7 @@ This document is the current POC status snapshot (updated after implementation w
 
 ## Priority 4 - UI foundation (before long-term features)
 - [x] Select frontend stack and project structure (simple web UI first)
-- [ ] Add login/auth flow for management API token usage in UI
+- [x] Add login/auth flow for management API token usage in UI
 - [ ] Build read-only views (objects, rules, generated policy, diagnostics)
 - [ ] Build CRUD flows for network/service objects and rules
 - [ ] Surface lockout/validation conflicts clearly in UI (`LOCKOUT_RISK_DETECTED`, reference conflicts)
