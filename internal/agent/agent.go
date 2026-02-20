@@ -113,15 +113,22 @@ func Run(ctx context.Context, cfg Config) error {
 }
 
 var errUnauthorized = errors.New("unauthorized")
+var errAgentNotFound = errors.New("agent not found")
 var errSessionInvalid = errors.New("session invalid")
 
 func runPollCycle(ctx context.Context, cfg Config, state *registrationState) error {
 	policy, unchanged, err := pullPolicy(ctx, cfg, state.AccessToken, state.LastPolicyID)
+	if errors.Is(err, errAgentNotFound) {
+		return fmt.Errorf("%w: control plane does not recognize current agent session", errSessionInvalid)
+	}
 	if errors.Is(err, errUnauthorized) {
 		if refreshErr := refreshAccessToken(ctx, cfg, state); refreshErr != nil {
 			return fmt.Errorf("%w: policy pull unauthorized and refresh failed: %v", errSessionInvalid, refreshErr)
 		}
 		policy, unchanged, err = pullPolicy(ctx, cfg, state.AccessToken, state.LastPolicyID)
+		if errors.Is(err, errAgentNotFound) {
+			return fmt.Errorf("%w: control plane does not recognize refreshed session", errSessionInvalid)
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("policy pull failed: %w", err)
@@ -320,6 +327,9 @@ func pullPolicy(ctx context.Context, cfg Config, accessToken, lastPolicyID strin
 	if resp.StatusCode == http.StatusUnauthorized {
 		return shared.Policy{}, false, errUnauthorized
 	}
+	if resp.StatusCode == http.StatusNotFound {
+		return shared.Policy{}, false, errAgentNotFound
+	}
 	if resp.StatusCode != http.StatusOK {
 		payload, _ := io.ReadAll(resp.Body)
 		return shared.Policy{}, false, fmt.Errorf("unexpected pull status %d: %s", resp.StatusCode, string(payload))
@@ -361,6 +371,9 @@ func refreshAccessToken(ctx context.Context, cfg Config, state *registrationStat
 	if resp.StatusCode == http.StatusUnauthorized {
 		payload, _ := io.ReadAll(resp.Body)
 		return fmt.Errorf("refresh rejected: %s", string(payload))
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		return errAgentNotFound
 	}
 	if resp.StatusCode != http.StatusOK {
 		payload, _ := io.ReadAll(resp.Body)
