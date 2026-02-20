@@ -74,7 +74,7 @@ This document is the current POC status snapshot (updated after implementation w
 - [x] Add PUT/DELETE for network objects
 - [x] Add PUT/DELETE for service objects
 - [x] Add PUT/DELETE for rules
-- [ ] Add reference safety checks before deletion
+- [x] Add reference safety checks before deletion
 
 ## Priority 3 - Improve policy safety and operability
 - [ ] Add control-plane-side lockout validation in CRUD write path

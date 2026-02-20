@@ -414,7 +414,19 @@ func (s *Server) handleNetworkObjects(w http.ResponseWriter, r *http.Request, or
 			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "object id is required in path", nil)
 			return
 		}
-		err := s.store.DeleteNetworkObject(orgID, objectID)
+		references, err := s.store.ListRuleIDsReferencingNetworkObject(orgID, objectID)
+		if err != nil {
+			writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to check network object references", map[string]any{"error": err.Error()})
+			return
+		}
+		if len(references) > 0 {
+			writeAPIError(w, http.StatusConflict, "CONFLICT", "network object is still referenced by existing rules", map[string]any{
+				"object_id":            objectID,
+				"referencing_rule_ids": references,
+			})
+			return
+		}
+		err = s.store.DeleteNetworkObject(orgID, objectID)
 		if err != nil {
 			if errors.Is(err, ErrNotFound) {
 				writeAPIError(w, http.StatusNotFound, "NOT_FOUND", "network object not found", nil)
@@ -510,7 +522,19 @@ func (s *Server) handleServiceObjects(w http.ResponseWriter, r *http.Request, or
 			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "object id is required in path", nil)
 			return
 		}
-		err := s.store.DeleteServiceObject(orgID, objectID)
+		references, err := s.store.ListRuleIDsReferencingServiceObject(orgID, objectID)
+		if err != nil {
+			writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to check service object references", map[string]any{"error": err.Error()})
+			return
+		}
+		if len(references) > 0 {
+			writeAPIError(w, http.StatusConflict, "CONFLICT", "service object is still referenced by existing rules", map[string]any{
+				"object_id":            objectID,
+				"referencing_rule_ids": references,
+			})
+			return
+		}
+		err = s.store.DeleteServiceObject(orgID, objectID)
 		if err != nil {
 			if errors.Is(err, ErrNotFound) {
 				writeAPIError(w, http.StatusNotFound, "NOT_FOUND", "service object not found", nil)

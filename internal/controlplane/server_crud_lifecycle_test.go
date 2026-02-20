@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/mdomore/netcontrol/internal/shared"
@@ -167,6 +168,110 @@ func TestManagementAPIRulePutDeleteLifecycle(t *testing.T) {
 	deleteAgainRec := doManagementJSONRequest(t, server, http.MethodDelete, basePath+"/"+created.ID, nil)
 	if deleteAgainRec.Code != http.StatusNotFound {
 		t.Fatalf("expected status %d, got %d body=%s", http.StatusNotFound, deleteAgainRec.Code, deleteAgainRec.Body.String())
+	}
+}
+
+func TestManagementAPIDeleteNetworkObjectBlockedWhenReferenced(t *testing.T) {
+	server := newTestServerForManagementAuth(t)
+	basePath := "/api/organizations/" + testOrgID
+
+	networkCreate := shared.NetworkObject{
+		Name:        "ref_net",
+		Type:        "network",
+		Values:      []string{"10.10.0.0/24"},
+		Description: "referenced network",
+	}
+	networkCreateRec := doManagementJSONRequest(t, server, http.MethodPost, basePath+"/objects/network", networkCreate)
+	if networkCreateRec.Code != http.StatusCreated {
+		t.Fatalf("expected status %d, got %d body=%s", http.StatusCreated, networkCreateRec.Code, networkCreateRec.Body.String())
+	}
+	var createdNetwork shared.NetworkObject
+	mustDecodeResponse(t, networkCreateRec, &createdNetwork)
+
+	ruleCreate := shared.Rule{
+		Priority: 240,
+		Table:    "inet",
+		Chain:    "input",
+		Source: shared.ObjectRef{
+			Type:  "object",
+			Value: createdNetwork.ID,
+		},
+		Destination: shared.ObjectRef{
+			Type:  "any",
+			Value: "",
+		},
+		Service: shared.ObjectRef{
+			Type:  "object",
+			Value: "svc_ssh",
+		},
+		Action:      "accept",
+		Description: "rule references network object",
+	}
+	ruleCreateRec := doManagementJSONRequest(t, server, http.MethodPost, basePath+"/rules", ruleCreate)
+	if ruleCreateRec.Code != http.StatusCreated {
+		t.Fatalf("expected status %d, got %d body=%s", http.StatusCreated, ruleCreateRec.Code, ruleCreateRec.Body.String())
+	}
+	var createdRule shared.Rule
+	mustDecodeResponse(t, ruleCreateRec, &createdRule)
+
+	deleteRec := doManagementJSONRequest(t, server, http.MethodDelete, basePath+"/objects/network/"+createdNetwork.ID, nil)
+	if deleteRec.Code != http.StatusConflict {
+		t.Fatalf("expected status %d, got %d body=%s", http.StatusConflict, deleteRec.Code, deleteRec.Body.String())
+	}
+	if !strings.Contains(deleteRec.Body.String(), createdRule.ID) {
+		t.Fatalf("expected response to include referencing rule id %q, got body=%s", createdRule.ID, deleteRec.Body.String())
+	}
+}
+
+func TestManagementAPIDeleteServiceObjectBlockedWhenReferenced(t *testing.T) {
+	server := newTestServerForManagementAuth(t)
+	basePath := "/api/organizations/" + testOrgID
+
+	serviceCreate := shared.ServiceObject{
+		Name:        "ref_service",
+		Protocol:    "tcp",
+		Ports:       []string{"8443"},
+		Description: "referenced service",
+	}
+	serviceCreateRec := doManagementJSONRequest(t, server, http.MethodPost, basePath+"/objects/service", serviceCreate)
+	if serviceCreateRec.Code != http.StatusCreated {
+		t.Fatalf("expected status %d, got %d body=%s", http.StatusCreated, serviceCreateRec.Code, serviceCreateRec.Body.String())
+	}
+	var createdService shared.ServiceObject
+	mustDecodeResponse(t, serviceCreateRec, &createdService)
+
+	ruleCreate := shared.Rule{
+		Priority: 250,
+		Table:    "inet",
+		Chain:    "input",
+		Source: shared.ObjectRef{
+			Type:  "network",
+			Value: "10.0.0.0/8",
+		},
+		Destination: shared.ObjectRef{
+			Type:  "any",
+			Value: "",
+		},
+		Service: shared.ObjectRef{
+			Type:  "object",
+			Value: createdService.ID,
+		},
+		Action:      "accept",
+		Description: "rule references service object",
+	}
+	ruleCreateRec := doManagementJSONRequest(t, server, http.MethodPost, basePath+"/rules", ruleCreate)
+	if ruleCreateRec.Code != http.StatusCreated {
+		t.Fatalf("expected status %d, got %d body=%s", http.StatusCreated, ruleCreateRec.Code, ruleCreateRec.Body.String())
+	}
+	var createdRule shared.Rule
+	mustDecodeResponse(t, ruleCreateRec, &createdRule)
+
+	deleteRec := doManagementJSONRequest(t, server, http.MethodDelete, basePath+"/objects/service/"+createdService.ID, nil)
+	if deleteRec.Code != http.StatusConflict {
+		t.Fatalf("expected status %d, got %d body=%s", http.StatusConflict, deleteRec.Code, deleteRec.Body.String())
+	}
+	if !strings.Contains(deleteRec.Body.String(), createdRule.ID) {
+		t.Fatalf("expected response to include referencing rule id %q, got body=%s", createdRule.ID, deleteRec.Body.String())
 	}
 }
 

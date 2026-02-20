@@ -328,6 +328,39 @@ func (s *Store) DeleteNetworkObject(orgID, objectID string) error {
 	return nil
 }
 
+func (s *Store) ListRuleIDsReferencingNetworkObject(orgID, objectID string) ([]string, error) {
+	rows, err := s.db.Query(
+		`SELECT id
+		   FROM firewall_rules
+		  WHERE organization_id = ?
+		    AND (
+		          (LOWER(source_type) = 'object' AND source_value = ?)
+		       OR (LOWER(destination_type) = 'object' AND destination_value = ?)
+		    )
+		  ORDER BY priority ASC, id ASC`,
+		orgID,
+		objectID,
+		objectID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]string, 0)
+	for rows.Next() {
+		var ruleID string
+		if err := rows.Scan(&ruleID); err != nil {
+			return nil, err
+		}
+		out = append(out, ruleID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (s *Store) ListNetworkObjects(orgID string) ([]shared.NetworkObject, error) {
 	rows, err := s.db.Query(
 		`SELECT id, name, type, values_json, description FROM network_objects WHERE organization_id = ? ORDER BY name ASC`,
@@ -441,6 +474,36 @@ func (s *Store) DeleteServiceObject(orgID, objectID string) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+func (s *Store) ListRuleIDsReferencingServiceObject(orgID, objectID string) ([]string, error) {
+	rows, err := s.db.Query(
+		`SELECT id
+		   FROM firewall_rules
+		  WHERE organization_id = ?
+		    AND LOWER(service_type) = 'object'
+		    AND service_value = ?
+		  ORDER BY priority ASC, id ASC`,
+		orgID,
+		objectID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]string, 0)
+	for rows.Next() {
+		var ruleID string
+		if err := rows.Scan(&ruleID); err != nil {
+			return nil, err
+		}
+		out = append(out, ruleID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (s *Store) ListServiceObjects(orgID string) ([]shared.ServiceObject, error) {
