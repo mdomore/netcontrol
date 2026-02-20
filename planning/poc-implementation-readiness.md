@@ -1,120 +1,91 @@
-# NetControl POC - Implementation Readiness
+# NetControl POC - Status and Near-Term Plan
 
-This document captures what we finalize **before writing code** for the first POC.
+This document is the current POC status snapshot (updated after implementation work), plus the short-term features planned next.
 
-## 1) POC scope (frozen)
+## 1) Current POC status
 
-### In scope
-- Control Plane health endpoint
-- Agent registration with activation token
-- Policy pull (polling)
-- Basic policy validation on agent
-- Basic nftables apply flow (safe mode)
-- Status report back to Control Plane
+### Implemented and working
+- [x] Control Plane endpoints:
+  - `GET /health`, `GET /v1/health`
+  - `POST /v1/auth/register`
+  - `POST /v1/auth/refresh`
+  - `GET /v1/config/pull`
+  - `POST /v1/config/validate`
+  - `POST /v1/status/report`
+- [x] Management CRUD endpoints (POC):
+  - `GET/POST /api/organizations/{org_id}/objects/network`
+  - `GET/POST /api/organizations/{org_id}/objects/service`
+  - `GET/POST /api/organizations/{org_id}/rules`
+- [x] SQLite persistence in Control Plane:
+  - activation tokens
+  - agent registration state
+  - status reports
+  - network/service/rule objects
+- [x] Policy generation:
+  - inline safety rules from env vars (SSH/API LAN allow + egress HTTPS)
+  - merged with DB CRUD rules and objects
+- [x] Agent behavior:
+  - persistent local state file
+  - polling loop with `last_policy_id`
+  - token refresh on `401`
+  - safe modes: `mock`, `check`, `apply`
+  - `force-apply` for unchanged policy cleanup
+  - duplicate rule issue fixed by table reset before apply
+- [x] Safety:
+  - agent-side lockout-prevention validation before apply
+  - pre-flight policy validation endpoint (`/v1/config/validate`)
+- [x] Basic operational support:
+  - agent systemd template (`deploy/systemd/`)
+  - improved apply lifecycle logs
 
-### Out of scope
-- UI
-- Advanced multi-tenant/RBAC features
-- Advanced NAT/FQDN features
-- Policy confirmation workflow
-- HA and production hardening
+### Current recommended topology
+- Control Plane on dedicated Linux VM
+- Agents on separate Linux VM(s)
+- Shared LAN for initial POC testing
+- Control Plane DB path persisted (e.g. `/var/lib/netcontrol/controlplane.db`)
 
-## 2) Implementation order (first coding sequence)
+## 2) In scope for current POC
 
-1. Bootstrap Control Plane + `GET /v1/health`
-2. Implement `POST /v1/auth/register`
-3. Implement `GET /v1/config/pull`
-4. Implement agent poll loop + payload validation
-5. Implement safe apply path (generate + `nft -c` check + backup)
-6. Implement `POST /v1/status/report`
-7. Add local E2E script: register -> pull -> apply -> report
-8. Write short runbook
+- API-driven policy management without UI
+- Linux-only agent with nftables
+- Single-org default flow (org id from env)
+- Safety-first defaults to avoid lockout in common LAN setups
 
-## 3) Pre-coding checklist
+## 3) Known limitations (not done yet)
 
-- [ ] Finalize minimal API payload fields for POC (strict subset only)
-- [ ] Decide token strategy for POC (simple JWT secret, short TTL)
-- [ ] Define local persistence for POC (file/SQLite/Postgres)
-- [ ] Freeze minimal project layout (`cmd/`, `internal/`, `pkg/`)
-- [ ] Define POC demo scenario and expected outputs
-- [ ] Define pass/fail criteria for E2E test
+- Management CRUD API authentication/authorization is still minimal
+- No UI/dashboard
+- CRUD is GET/POST only (no PUT/DELETE yet)
+- No full policy promotion workflow (dev/staging/prod)
+- No comprehensive automated integration test suite
+- No control-plane systemd/deployment hardening package yet
 
-## 4) Infrastructure options for testing (macOS)
+## 4) Short-term roadmap (next implementation iterations)
 
-## Option A - Local Linux VMs on macOS (recommended first)
-- Use UTM/Parallels/VMware with Ubuntu VMs
-- Run Agent in Linux VM (required for nftables realism)
-- Run Control Plane either on macOS host or separate Linux VM
+## Priority 1 - Secure and harden management API
+- [ ] Add auth for `/api/organizations/...` endpoints
+- [ ] Add role checks for write operations
+- [ ] Add request audit logging for management changes
 
-**Pros**
-- Fast start, low cost, easy iteration
-- Good enough for first functional POC
+## Priority 2 - Complete CRUD lifecycle
+- [ ] Add PUT/DELETE for network objects
+- [ ] Add PUT/DELETE for service objects
+- [ ] Add PUT/DELETE for rules
+- [ ] Add reference safety checks before deletion
 
-**Cons**
-- Less reproducible than Terraform-managed infra
-- Manual setup if not scripted
+## Priority 3 - Improve policy safety and operability
+- [ ] Add control-plane-side lockout validation in CRUD write path
+- [ ] Add explicit policy generation diagnostics endpoint
+- [ ] Add optional dry-run apply endpoint/reporting
 
-## Option B - Local Proxmox-based lab (VPC style)
-- Proxmox host(s), isolated networks, optional pfSense/router VMs
+## Priority 4 - Operations quality
+- [ ] Add control-plane systemd service template
+- [ ] Add smoke/integration test script for multi-agent scenarios
+- [ ] Add backup/restore procedure doc for SQLite DB
 
-**Pros**
-- Realistic network segmentation
-- Good for firewall/path testing and multi-agent behavior
+## 5) Infrastructure guidance for near-term work
 
-**Cons**
-- Higher setup and operations overhead
-- Overkill for first POC
-
-## Option C - Infomaniak OpenStack + Terraform
-- Build reusable environment with Terraform modules
-- Deploy Control Plane VM + Agent VM(s) + network/security groups
-
-**Pros**
-- Reproducible and sharable environments
-- Good path to team testing and CI-style labs
-
-**Cons**
-- Slower to start and higher complexity
-- Cloud cost and platform-specific Terraform work
-
-## Option D - Hybrid
-- Start local (Option A), then codify stable setup in Terraform (Option C)
-
-**Pros**
-- Fast start + later reproducibility
-- Best balance for early-stage engineering
-
-## 5) Quick comparison
-
-| Option | Speed to start | Realism | Reproducibility | Cost | Best stage |
-|---|---|---|---|---|---|
-| A. Local VMs on macOS | High | Medium | Medium | Low | First POC |
-| B. Proxmox lab | Low-Med | High | Medium | Med | Network-heavy validation |
-| C. OpenStack + Terraform | Medium | High | High | Med | Team/staging setup |
-| D. Hybrid | High (initial) | High (later) | High (later) | Med | Recommended path |
-
-## 6) Recommendation
-
-For your current goal (first POC, pre-coding):
-
-1. **Start with Option A now**:  
-   - 1 Control Plane instance (host or VM)  
-   - 1 Linux Agent VM (Ubuntu, nftables available)  
-2. **Move to Option C after first successful E2E**:  
-   - Terraform on Infomaniak OpenStack for repeatable team environments  
-3. Use **Proxmox/VPC lab later** if you need advanced network-path or multi-segment firewall validation.
-
-## 7) Minimal test topology for the first POC
-
-- **control-plane**: 2 vCPU, 2-4 GB RAM, Linux
-- **agent-1**: 1 vCPU, 1-2 GB RAM, Linux + nftables + root/CAP_NET_ADMIN
-- **Connectivity**:
-  - Agent outbound HTTPS to Control Plane
-  - DNS outbound for FQDN tests (later)
-
-## 8) Ready-to-code gate
-
-Start coding only when:
-- [ ] You approve this sequence and infra choice
-- [ ] We lock the minimal API payload subset
-- [ ] We confirm the initial local topology (Option A or D)
+- Keep local VM workflow for rapid iteration.
+- Use Ansible/Terraform later for repeatable deployment.
+- Track long-run items in:
+  - [`planning/long-term-roadmap.md`](./long-term-roadmap.md)
