@@ -41,6 +41,9 @@ This document is the current POC status snapshot (updated after implementation w
 - [x] Basic operational support:
   - agent systemd template (`deploy/systemd/`)
   - improved apply lifecycle logs
+- [x] UI foundation:
+  - React + TypeScript + Vite scaffold in `ui/`
+  - initial frontend project structure and runtime config wiring
 
 ### Current recommended topology
 - Control Plane on dedicated Linux VM
@@ -58,7 +61,7 @@ This document is the current POC status snapshot (updated after implementation w
 ## 3) Known limitations (not done yet)
 
 - Management CRUD API now supports token roles (write vs read-only), with basic write audit logs
-- No UI/dashboard
+- UI scaffold exists, but no functional dashboard workflows yet
 - CRUD now supports GET/POST/PUT/DELETE for network objects, service objects, and rules
 - No full policy promotion workflow (dev/staging/prod)
 - No comprehensive automated integration test suite
@@ -83,7 +86,7 @@ This document is the current POC status snapshot (updated after implementation w
 - [x] Add optional dry-run apply endpoint/reporting
 
 ## Priority 4 - UI foundation (before long-term features)
-- [ ] Select frontend stack and project structure (simple web UI first)
+- [x] Select frontend stack and project structure (simple web UI first)
 - [ ] Add login/auth flow for management API token usage in UI
 - [ ] Build read-only views (objects, rules, generated policy, diagnostics)
 - [ ] Build CRUD flows for network/service objects and rules

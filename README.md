@@ -248,6 +248,25 @@ curl -s -X POST "http://127.0.0.1:8080/v1/config/dry-run" \
   -d '{"agent_id":"dry-run-test","include_policy":true}' | python3 -m json.tool
 ```
 
+## UI Foundation (Priority 4)
+
+UI scaffold is available in `ui/` using React + TypeScript + Vite.
+
+Quick start:
+
+```bash
+cd ui
+npm install
+npm run dev
+```
+
+Build check:
+
+```bash
+cd ui
+npm run build
+```
+
 ## Agent systemd service (optional)
 
 Templates are provided in `deploy/systemd/`:
