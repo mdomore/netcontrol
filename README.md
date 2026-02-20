@@ -139,6 +139,11 @@ curl -s -X POST "http://127.0.0.1:8080/api/organizations/00000000-0000-0000-0000
   -d '{"priority":200,"table":"inet","chain":"input","source":{"type":"network","value":"192.168.1.0/24"},"destination":{"type":"any","value":""},"service":{"type":"object","value":"svc_ssh"},"action":"accept","description":"allow ssh from lan"}'
 ```
 
+Notes:
+- Rules from this CRUD API are now included in `/v1/config/pull` policy generation.
+- Priorities `0-199` are reserved for inline safety rules (SSH/API LAN allow and control-plane egress).
+- Custom rules should use priority `>= 200`.
+
 ## Agent systemd service (optional)
 
 Templates are provided in `deploy/systemd/`:

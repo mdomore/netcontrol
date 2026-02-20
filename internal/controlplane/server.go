@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -372,8 +373,8 @@ func (s *Server) handleRules(w http.ResponseWriter, r *http.Request, orgID strin
 			writeAPIError(w, http.StatusBadRequest, "INVALID_PAYLOAD", "invalid rule payload", map[string]any{"error": err.Error()})
 			return
 		}
-		if req.Priority <= 0 {
-			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "priority must be > 0", nil)
+		if req.Priority < 200 {
+			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "priority must be >= 200 (0-199 reserved for inline safety rules)", nil)
 			return
 		}
 		req.Action = strings.ToLower(strings.TrimSpace(req.Action))
@@ -424,7 +425,69 @@ func (s *Server) authenticateAgent(w http.ResponseWriter, r *http.Request) (*Tok
 }
 
 func (s *Server) buildPolicy(agentID string) shared.Policy {
-	serviceObjects := []shared.ServiceObject{
+	dbNetworks, err := s.store.ListNetworkObjects(s.cfg.OrganizationID)
+	if err != nil {
+		log.Printf("failed to list network objects for policy build: %v", err)
+		dbNetworks = []shared.NetworkObject{}
+	}
+
+	dbServices, err := s.store.ListServiceObjects(s.cfg.OrganizationID)
+	if err != nil {
+		log.Printf("failed to list service objects for policy build: %v", err)
+		dbServices = []shared.ServiceObject{}
+	}
+
+	dbRules, err := s.store.ListRules(s.cfg.OrganizationID)
+	if err != nil {
+		log.Printf("failed to list rules for policy build: %v", err)
+		dbRules = []shared.Rule{}
+	}
+
+	inlineServices := s.inlineServiceObjects()
+	inlineRules := s.inlineSafetyRules()
+	serviceObjects := mergeServiceObjects(inlineServices, dbServices)
+	rules := mergeRules(inlineRules, dbRules)
+
+	policyHash := fnv.New32a()
+	hashPayload, _ := json.Marshal(map[string]any{
+		"ssh_port":      s.cfg.SSHPort,
+		"ssh_cidrs":     s.cfg.SSHAllowCIDRs,
+		"api_port":      s.cfg.APIPort,
+		"api_cidrs":     s.cfg.APIAllowCIDRs,
+		"networks":      dbNetworks,
+		"services":      serviceObjects,
+		"rules":         rules,
+		"policy_schema": "v4",
+	})
+	_, _ = policyHash.Write(hashPayload)
+	policyID := fmt.Sprintf("poc-policy-%x", policyHash.Sum32())
+
+	return shared.Policy{
+		PolicyID:                  policyID,
+		Version:                   "1.0",
+		Timestamp:                 time.Now().UTC().Format(time.RFC3339),
+		OrganizationID:            s.cfg.OrganizationID,
+		AgentID:                   agentID,
+		AgentGroups:               []string{"default"},
+		ConfirmationRequired:      false,
+		ConfirmationTimeoutSecond: 0,
+		DefaultPolicy: shared.DefaultPolicy{
+			Input:   "drop",
+			Forward: "drop",
+			Output:  "accept",
+		},
+		Objects: shared.Objects{
+			Network: dbNetworks,
+			Service: serviceObjects,
+			FQDN:    []shared.FQDNObject{},
+		},
+		Rules: rules,
+		Sets:  []shared.SetDef{},
+	}
+}
+
+func (s *Server) inlineServiceObjects() []shared.ServiceObject {
+	return []shared.ServiceObject{
 		{
 			ID:       "svc_https",
 			Name:     "HTTPS",
@@ -444,7 +507,9 @@ func (s *Server) buildPolicy(agentID string) shared.Policy {
 			Ports:    []string{fmt.Sprintf("%d", s.cfg.APIPort)},
 		},
 	}
+}
 
+func (s *Server) inlineSafetyRules() []shared.Rule {
 	rules := []shared.Rule{
 		{
 			ID:       "rule-allow-egress-https",
@@ -473,7 +538,6 @@ func (s *Server) buildPolicy(agentID string) shared.Policy {
 		if cleanCIDR == "" {
 			continue
 		}
-
 		rules = append(rules, shared.Rule{
 			ID:       fmt.Sprintf("rule-allow-ssh-lan-%d", idx+1),
 			Priority: 10 + idx,
@@ -501,7 +565,6 @@ func (s *Server) buildPolicy(agentID string) shared.Policy {
 		if cleanCIDR == "" {
 			continue
 		}
-
 		rules = append(rules, shared.Rule{
 			ID:       fmt.Sprintf("rule-allow-api-lan-%d", idx+1),
 			Priority: 30 + idx,
@@ -524,32 +587,47 @@ func (s *Server) buildPolicy(agentID string) shared.Policy {
 		})
 	}
 
-	policyHash := fnv.New32a()
-	_, _ = policyHash.Write([]byte(fmt.Sprintf("ssh_port=%d;ssh_cidrs=%s;api_port=%d;api_cidrs=%s;v=3", s.cfg.SSHPort, strings.Join(s.cfg.SSHAllowCIDRs, ","), s.cfg.APIPort, strings.Join(s.cfg.APIAllowCIDRs, ","))))
-	policyID := fmt.Sprintf("poc-policy-%x", policyHash.Sum32())
+	return rules
+}
 
-	return shared.Policy{
-		PolicyID:                  policyID,
-		Version:                   "1.0",
-		Timestamp:                 time.Now().UTC().Format(time.RFC3339),
-		OrganizationID:            s.cfg.OrganizationID,
-		AgentID:                   agentID,
-		AgentGroups:               []string{"default"},
-		ConfirmationRequired:      false,
-		ConfirmationTimeoutSecond: 0,
-		DefaultPolicy: shared.DefaultPolicy{
-			Input:   "drop",
-			Forward: "drop",
-			Output:  "accept",
-		},
-		Objects: shared.Objects{
-			Network: []shared.NetworkObject{},
-			Service: serviceObjects,
-			FQDN:    []shared.FQDNObject{},
-		},
-		Rules: rules,
-		Sets:  []shared.SetDef{},
+func mergeServiceObjects(inline, fromDB []shared.ServiceObject) []shared.ServiceObject {
+	out := make([]shared.ServiceObject, 0, len(inline)+len(fromDB))
+	seen := make(map[string]bool, len(inline)+len(fromDB))
+
+	for _, svc := range inline {
+		if strings.TrimSpace(svc.ID) == "" {
+			continue
+		}
+		seen[svc.ID] = true
+		out = append(out, svc)
 	}
+	for _, svc := range fromDB {
+		if strings.TrimSpace(svc.ID) == "" {
+			continue
+		}
+		if seen[svc.ID] {
+			log.Printf("skipping db service object with duplicate id=%s", svc.ID)
+			continue
+		}
+		seen[svc.ID] = true
+		out = append(out, svc)
+	}
+
+	return out
+}
+
+func mergeRules(inline, fromDB []shared.Rule) []shared.Rule {
+	out := make([]shared.Rule, 0, len(inline)+len(fromDB))
+	out = append(out, inline...)
+	out = append(out, fromDB...)
+
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Priority == out[j].Priority {
+			return out[i].ID < out[j].ID
+		}
+		return out[i].Priority < out[j].Priority
+	})
+	return out
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
