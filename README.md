@@ -151,6 +151,24 @@ Notes:
 - Priorities `0-199` are reserved for inline safety rules (SSH/API LAN allow and control-plane egress).
 - Custom rules should use priority `>= 200`.
 
+## Policy Validation API (pre-flight)
+
+Endpoint:
+- `POST /v1/config/validate`
+
+Behavior:
+- Accepts a full policy JSON payload
+- Returns structured `valid/errors/warnings` result
+- Includes lockout-risk checks for configured SSH/API management CIDRs and ports
+
+Example:
+
+```bash
+curl -s -X POST "http://127.0.0.1:8080/v1/config/validate" \
+  -H "Content-Type: application/json" \
+  -d @policy.json | python3 -m json.tool
+```
+
 ## Agent systemd service (optional)
 
 Templates are provided in `deploy/systemd/`:

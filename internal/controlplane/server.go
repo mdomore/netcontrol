@@ -54,6 +54,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/v1/auth/register", s.handleRegister)
 	s.mux.HandleFunc("/v1/auth/refresh", s.handleRefresh)
 	s.mux.HandleFunc("/v1/config/pull", s.handleConfigPull)
+	s.mux.HandleFunc("/v1/config/validate", s.handleConfigValidate)
 	s.mux.HandleFunc("/v1/status/report", s.handleStatusReport)
 	s.mux.HandleFunc("/api/organizations/", s.handleManagementAPI)
 }
@@ -203,6 +204,29 @@ func (s *Server) handleConfigPull(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, policy)
 	log.Printf("config served agent_id=%s policy_id=%s", claims.Subject, policy.PolicyID)
+}
+
+func (s *Server) handleConfigValidate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed", nil)
+		return
+	}
+
+	var candidate shared.Policy
+	if err := decodeJSONBody(r, &candidate); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_PAYLOAD", "invalid policy validation payload", map[string]any{"error": err.Error()})
+		return
+	}
+
+	validationErrors, warnings := validateCandidatePolicy(candidate, s.cfg)
+	response := shared.PolicyValidationResponse{
+		Valid:     len(validationErrors) == 0,
+		Errors:    validationErrors,
+		Warnings:  warnings,
+		Timestamp: time.Now().UTC().Format(time.RFC3339),
+	}
+	writeJSON(w, http.StatusOK, response)
+	log.Printf("config validate result valid=%t errors=%d warnings=%d", response.Valid, len(response.Errors), len(response.Warnings))
 }
 
 func (s *Server) handleStatusReport(w http.ResponseWriter, r *http.Request) {

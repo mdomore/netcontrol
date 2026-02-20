@@ -196,3 +196,17 @@ type APIErrorResponse struct {
 	Timestamp string   `json:"timestamp"`
 	RequestID string   `json:"request_id"`
 }
+
+type ValidationIssue struct {
+	Code     string `json:"code"`
+	Message  string `json:"message"`
+	Severity string `json:"severity"`
+	Field    string `json:"field,omitempty"`
+}
+
+type PolicyValidationResponse struct {
+	Valid     bool              `json:"valid"`
+	Errors    []ValidationIssue `json:"errors"`
+	Warnings  []ValidationIssue `json:"warnings"`
+	Timestamp string            `json:"timestamp"`
+}
