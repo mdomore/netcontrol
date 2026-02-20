@@ -29,6 +29,19 @@ type policyDraft struct {
 	rules          []shared.Rule
 }
 
+type policyDiagnostics struct {
+	DBNetworkObjects        []shared.NetworkObject
+	DBServiceObjects        []shared.ServiceObject
+	DBRules                 []shared.Rule
+	InlineServiceObjects    []shared.ServiceObject
+	InlineRules             []shared.Rule
+	FinalServiceObjects     []shared.ServiceObject
+	FinalRules              []shared.Rule
+	SkippedServiceObjectIDs []string
+	LoadWarnings            []string
+	Policy                  shared.Policy
+}
+
 const (
 	managementRoleRead  = "read"
 	managementRoleWrite = "write"
@@ -67,6 +80,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/v1/auth/refresh", s.handleRefresh)
 	s.mux.HandleFunc("/v1/config/pull", s.handleConfigPull)
 	s.mux.HandleFunc("/v1/config/validate", s.handleConfigValidate)
+	s.mux.HandleFunc("/v1/config/diagnostics", s.handleConfigDiagnostics)
 	s.mux.HandleFunc("/v1/status/report", s.handleStatusReport)
 	s.mux.HandleFunc("/api/organizations/", s.handleManagementAPI)
 }
@@ -239,6 +253,65 @@ func (s *Server) handleConfigValidate(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, response)
 	log.Printf("config validate result valid=%t errors=%d warnings=%d", response.Valid, len(response.Errors), len(response.Warnings))
+}
+
+func (s *Server) handleConfigDiagnostics(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed", nil)
+		return
+	}
+
+	_, ok := s.authenticateManagementAPI(w, r)
+	if !ok {
+		return
+	}
+
+	orgID := strings.TrimSpace(r.URL.Query().Get("org_id"))
+	if orgID == "" {
+		orgID = s.cfg.OrganizationID
+	}
+	if orgID != s.cfg.OrganizationID {
+		writeAPIError(w, http.StatusForbidden, "VALIDATION_ERROR", "organization not allowed", nil)
+		return
+	}
+
+	agentID := strings.TrimSpace(r.URL.Query().Get("agent_id"))
+	if agentID == "" {
+		agentID = "diagnostics"
+	}
+
+	diagnostics := s.generatePolicyDiagnostics(orgID, agentID)
+	validationErrors, warnings := validateCandidatePolicy(diagnostics.Policy, s.cfg)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"timestamp":       time.Now().UTC().Format(time.RFC3339),
+		"organization_id": orgID,
+		"agent_id":        agentID,
+		"inputs": map[string]any{
+			"network_objects": diagnostics.DBNetworkObjects,
+			"service_objects": diagnostics.DBServiceObjects,
+			"rules":           diagnostics.DBRules,
+		},
+		"inline": map[string]any{
+			"service_objects": diagnostics.InlineServiceObjects,
+			"rules":           diagnostics.InlineRules,
+		},
+		"merge": map[string]any{
+			"skipped_service_object_ids": diagnostics.SkippedServiceObjectIDs,
+			"final_service_objects":      diagnostics.FinalServiceObjects,
+			"final_rules":                diagnostics.FinalRules,
+		},
+		"load_warnings": diagnostics.LoadWarnings,
+		"policy":        diagnostics.Policy,
+		"validation": shared.PolicyValidationResponse{
+			Valid:     len(validationErrors) == 0,
+			Errors:    validationErrors,
+			Warnings:  warnings,
+			Timestamp: time.Now().UTC().Format(time.RFC3339),
+		},
+	})
+
+	log.Printf("config diagnostics served org_id=%s agent_id=%s valid=%t", orgID, agentID, len(validationErrors) == 0)
 }
 
 func (s *Server) handleStatusReport(w http.ResponseWriter, r *http.Request) {
@@ -902,7 +975,7 @@ func (s *Server) validateManagementWriteLockout(orgID string, mutate func(*polic
 		return nil, err
 	}
 
-	candidate := s.buildPolicyFromData("management-write-preflight", draft.networkObjects, draft.serviceObjects, draft.rules)
+	candidate := s.buildPolicyFromData("management-write-preflight", orgID, draft.networkObjects, draft.serviceObjects, draft.rules)
 	validationErrors, _ := validateCandidatePolicy(candidate, s.cfg)
 	issues := make([]shared.ValidationIssue, 0)
 	for _, v := range validationErrors {
@@ -1088,28 +1161,51 @@ func (w *statusWriter) statusCode() int {
 }
 
 func (s *Server) buildPolicy(agentID string) shared.Policy {
-	dbNetworks, err := s.store.ListNetworkObjects(s.cfg.OrganizationID)
+	diagnostics := s.generatePolicyDiagnostics(s.cfg.OrganizationID, agentID)
+	return diagnostics.Policy
+}
+
+func (s *Server) generatePolicyDiagnostics(orgID, agentID string) policyDiagnostics {
+	dbNetworks, err := s.store.ListNetworkObjects(orgID)
+	loadWarnings := make([]string, 0)
 	if err != nil {
-		log.Printf("failed to list network objects for policy build: %v", err)
+		loadWarnings = append(loadWarnings, fmt.Sprintf("failed to list network objects: %v", err))
 		dbNetworks = []shared.NetworkObject{}
 	}
 
-	dbServices, err := s.store.ListServiceObjects(s.cfg.OrganizationID)
+	dbServices, err := s.store.ListServiceObjects(orgID)
 	if err != nil {
-		log.Printf("failed to list service objects for policy build: %v", err)
+		loadWarnings = append(loadWarnings, fmt.Sprintf("failed to list service objects: %v", err))
 		dbServices = []shared.ServiceObject{}
 	}
 
-	dbRules, err := s.store.ListRules(s.cfg.OrganizationID)
+	dbRules, err := s.store.ListRules(orgID)
 	if err != nil {
-		log.Printf("failed to list rules for policy build: %v", err)
+		loadWarnings = append(loadWarnings, fmt.Sprintf("failed to list rules: %v", err))
 		dbRules = []shared.Rule{}
 	}
 
-	return s.buildPolicyFromData(agentID, dbNetworks, dbServices, dbRules)
+	inlineServices := s.inlineServiceObjects()
+	inlineRules := s.inlineSafetyRules()
+	serviceObjects, skippedServiceIDs := mergeServiceObjectsWithDiagnostics(inlineServices, dbServices)
+	rules := mergeRules(inlineRules, dbRules)
+
+	policy := s.buildPolicyFromData(agentID, orgID, dbNetworks, dbServices, dbRules)
+	return policyDiagnostics{
+		DBNetworkObjects:        dbNetworks,
+		DBServiceObjects:        dbServices,
+		DBRules:                 dbRules,
+		InlineServiceObjects:    inlineServices,
+		InlineRules:             inlineRules,
+		FinalServiceObjects:     serviceObjects,
+		FinalRules:              rules,
+		SkippedServiceObjectIDs: skippedServiceIDs,
+		LoadWarnings:            loadWarnings,
+		Policy:                  policy,
+	}
 }
 
-func (s *Server) buildPolicyFromData(agentID string, dbNetworks []shared.NetworkObject, dbServices []shared.ServiceObject, dbRules []shared.Rule) shared.Policy {
+func (s *Server) buildPolicyFromData(agentID, orgID string, dbNetworks []shared.NetworkObject, dbServices []shared.ServiceObject, dbRules []shared.Rule) shared.Policy {
 	inlineServices := s.inlineServiceObjects()
 	inlineRules := s.inlineSafetyRules()
 	serviceObjects := mergeServiceObjects(inlineServices, dbServices)
@@ -1133,7 +1229,7 @@ func (s *Server) buildPolicyFromData(agentID string, dbNetworks []shared.Network
 		PolicyID:                  policyID,
 		Version:                   "1.0",
 		Timestamp:                 time.Now().UTC().Format(time.RFC3339),
-		OrganizationID:            s.cfg.OrganizationID,
+		OrganizationID:            orgID,
 		AgentID:                   agentID,
 		AgentGroups:               []string{"default"},
 		ConfirmationRequired:      false,
@@ -1258,8 +1354,14 @@ func (s *Server) inlineSafetyRules() []shared.Rule {
 }
 
 func mergeServiceObjects(inline, fromDB []shared.ServiceObject) []shared.ServiceObject {
+	out, _ := mergeServiceObjectsWithDiagnostics(inline, fromDB)
+	return out
+}
+
+func mergeServiceObjectsWithDiagnostics(inline, fromDB []shared.ServiceObject) ([]shared.ServiceObject, []string) {
 	out := make([]shared.ServiceObject, 0, len(inline)+len(fromDB))
 	seen := make(map[string]bool, len(inline)+len(fromDB))
+	skipped := make([]string, 0)
 
 	for _, svc := range inline {
 		if strings.TrimSpace(svc.ID) == "" {
@@ -1274,13 +1376,14 @@ func mergeServiceObjects(inline, fromDB []shared.ServiceObject) []shared.Service
 		}
 		if seen[svc.ID] {
 			log.Printf("skipping db service object with duplicate id=%s", svc.ID)
+			skipped = append(skipped, svc.ID)
 			continue
 		}
 		seen[svc.ID] = true
 		out = append(out, svc)
 	}
 
-	return out
+	return out, skipped
 }
 
 func mergeRules(inline, fromDB []shared.Rule) []shared.Rule {

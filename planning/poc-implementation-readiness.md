@@ -78,7 +78,7 @@ This document is the current POC status snapshot (updated after implementation w
 
 ## Priority 3 - Improve policy safety and operability
 - [x] Add control-plane-side lockout validation in CRUD write path
-- [ ] Add explicit policy generation diagnostics endpoint
+- [x] Add explicit policy generation diagnostics endpoint
 - [ ] Add optional dry-run apply endpoint/reporting
 
 ## Priority 4 - Operations quality

@@ -204,6 +204,26 @@ curl -s -X POST "http://127.0.0.1:8080/v1/config/validate" \
   -d @policy.json | python3 -m json.tool
 ```
 
+## Policy Generation Diagnostics API
+
+Endpoint:
+- `GET /v1/config/diagnostics`
+
+Behavior:
+- management token required (`Authorization: Bearer ...` or `X-API-Key`)
+- read-only troubleshooting view of policy generation stages:
+  - DB inputs (objects/rules)
+  - inline safety objects/rules
+  - merge output and skipped duplicate service object IDs
+  - final generated policy and validation result
+
+Example:
+
+```bash
+curl -s "http://127.0.0.1:8080/v1/config/diagnostics?agent_id=diag-agent" \
+  -H "Authorization: Bearer ${MGMT_READ_TOKEN}" | python3 -m json.tool
+```
+
 ## Agent systemd service (optional)
 
 Templates are provided in `deploy/systemd/`:
