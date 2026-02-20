@@ -45,15 +45,34 @@ Goal: make infrastructure reproducible and environment promotion easier.
 - Initial target: infrastructure provisioning only.
 - NetControl resource-provider can come later after API stabilizes.
 
+## Priority D - LLM interface via MCP
+
+Goal: enable safe interaction with Control Plane through an LLM assistant.
+
+- [ ] Expose read-only MCP resources first (agents, objects, rules, policy status)
+- [ ] Add "propose-only" mutation flow (LLM suggests changes, no direct apply)
+- [ ] Integrate pre-flight validation (`/v1/config/validate`) before any apply
+- [ ] Add explicit human approval gate for LLM-originated changes
+- [ ] Use scoped credentials/service accounts for MCP actions
+- [ ] Add full audit trail for LLM actions (who, prompt/session id, diff, outcome)
+- [ ] Add guardrails for high-risk changes (SSH/API lockout protections cannot be bypassed)
+- [ ] Add rate limits and policy boundaries for automated LLM workflows
+
+### Notes
+- Start with read visibility and assisted operations only.
+- Move to controlled write operations only after approval/audit controls are proven.
+
 ## Suggested delivery order
 
 1. Git config versioning foundation (audit + rollback)
 2. Ansible roles/playbooks for day-2 operations
 3. Terraform modules for repeatable environment provisioning
-4. Optional GitOps flow (PR-driven policy promotion)
+4. LLM + MCP read-only integration
+5. Optional GitOps flow (PR-driven policy promotion + approved LLM proposals)
 
 ## Out of scope for current POC
 
 - Any mandatory GitOps gate for policy apply
 - Full CI/CD policy promotion pipelines
 - Multi-environment policy promotion logic
+- Direct autonomous LLM writes to production firewall policy
