@@ -23,6 +23,12 @@ type Server struct {
 	mux   *http.ServeMux
 }
 
+type policyDraft struct {
+	networkObjects []shared.NetworkObject
+	serviceObjects []shared.ServiceObject
+	rules          []shared.Rule
+}
+
 const (
 	managementRoleRead  = "read"
 	managementRoleWrite = "write"
@@ -363,6 +369,21 @@ func (s *Server) handleNetworkObjects(w http.ResponseWriter, r *http.Request, or
 			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), nil)
 			return
 		}
+		if strings.TrimSpace(req.ID) == "" {
+			req.ID = uuid.NewString()
+		}
+		lockoutIssues, err := s.validateManagementWriteLockout(orgID, func(draft *policyDraft) error {
+			draft.networkObjects = append(draft.networkObjects, req)
+			return nil
+		})
+		if err != nil {
+			writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to validate lockout risk for network object create", map[string]any{"error": err.Error()})
+			return
+		}
+		if len(lockoutIssues) > 0 {
+			writeAPIError(w, http.StatusConflict, "LOCKOUT_RISK_DETECTED", "candidate policy failed lockout-prevention checks", map[string]any{"issues": lockoutIssues})
+			return
+		}
 		created, err := s.store.CreateNetworkObject(orgID, req)
 		if err != nil {
 			if errors.Is(err, ErrObjectAlreadyExists) {
@@ -393,6 +414,27 @@ func (s *Server) handleNetworkObjects(w http.ResponseWriter, r *http.Request, or
 			return
 		}
 		req.ID = objectID
+		lockoutIssues, err := s.validateManagementWriteLockout(orgID, func(draft *policyDraft) error {
+			for idx, obj := range draft.networkObjects {
+				if obj.ID == objectID {
+					draft.networkObjects[idx] = req
+					return nil
+				}
+			}
+			return ErrNotFound
+		})
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				writeAPIError(w, http.StatusNotFound, "NOT_FOUND", "network object not found", nil)
+				return
+			}
+			writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to validate lockout risk for network object update", map[string]any{"error": err.Error()})
+			return
+		}
+		if len(lockoutIssues) > 0 {
+			writeAPIError(w, http.StatusConflict, "LOCKOUT_RISK_DETECTED", "candidate policy failed lockout-prevention checks", map[string]any{"issues": lockoutIssues})
+			return
+		}
 		updated, err := s.store.UpdateNetworkObject(orgID, objectID, req)
 		if err != nil {
 			switch {
@@ -424,6 +466,34 @@ func (s *Server) handleNetworkObjects(w http.ResponseWriter, r *http.Request, or
 				"object_id":            objectID,
 				"referencing_rule_ids": references,
 			})
+			return
+		}
+		lockoutIssues, err := s.validateManagementWriteLockout(orgID, func(draft *policyDraft) error {
+			next := make([]shared.NetworkObject, 0, len(draft.networkObjects))
+			found := false
+			for _, obj := range draft.networkObjects {
+				if obj.ID == objectID {
+					found = true
+					continue
+				}
+				next = append(next, obj)
+			}
+			if !found {
+				return ErrNotFound
+			}
+			draft.networkObjects = next
+			return nil
+		})
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				writeAPIError(w, http.StatusNotFound, "NOT_FOUND", "network object not found", nil)
+				return
+			}
+			writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to validate lockout risk for network object delete", map[string]any{"error": err.Error()})
+			return
+		}
+		if len(lockoutIssues) > 0 {
+			writeAPIError(w, http.StatusConflict, "LOCKOUT_RISK_DETECTED", "candidate policy failed lockout-prevention checks", map[string]any{"issues": lockoutIssues})
 			return
 		}
 		err = s.store.DeleteNetworkObject(orgID, objectID)
@@ -471,6 +541,21 @@ func (s *Server) handleServiceObjects(w http.ResponseWriter, r *http.Request, or
 			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), nil)
 			return
 		}
+		if strings.TrimSpace(req.ID) == "" {
+			req.ID = uuid.NewString()
+		}
+		lockoutIssues, err := s.validateManagementWriteLockout(orgID, func(draft *policyDraft) error {
+			draft.serviceObjects = append(draft.serviceObjects, req)
+			return nil
+		})
+		if err != nil {
+			writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to validate lockout risk for service object create", map[string]any{"error": err.Error()})
+			return
+		}
+		if len(lockoutIssues) > 0 {
+			writeAPIError(w, http.StatusConflict, "LOCKOUT_RISK_DETECTED", "candidate policy failed lockout-prevention checks", map[string]any{"issues": lockoutIssues})
+			return
+		}
 		created, err := s.store.CreateServiceObject(orgID, req)
 		if err != nil {
 			if errors.Is(err, ErrObjectAlreadyExists) {
@@ -501,6 +586,27 @@ func (s *Server) handleServiceObjects(w http.ResponseWriter, r *http.Request, or
 			return
 		}
 		req.ID = objectID
+		lockoutIssues, err := s.validateManagementWriteLockout(orgID, func(draft *policyDraft) error {
+			for idx, obj := range draft.serviceObjects {
+				if obj.ID == objectID {
+					draft.serviceObjects[idx] = req
+					return nil
+				}
+			}
+			return ErrNotFound
+		})
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				writeAPIError(w, http.StatusNotFound, "NOT_FOUND", "service object not found", nil)
+				return
+			}
+			writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to validate lockout risk for service object update", map[string]any{"error": err.Error()})
+			return
+		}
+		if len(lockoutIssues) > 0 {
+			writeAPIError(w, http.StatusConflict, "LOCKOUT_RISK_DETECTED", "candidate policy failed lockout-prevention checks", map[string]any{"issues": lockoutIssues})
+			return
+		}
 		updated, err := s.store.UpdateServiceObject(orgID, objectID, req)
 		if err != nil {
 			switch {
@@ -532,6 +638,34 @@ func (s *Server) handleServiceObjects(w http.ResponseWriter, r *http.Request, or
 				"object_id":            objectID,
 				"referencing_rule_ids": references,
 			})
+			return
+		}
+		lockoutIssues, err := s.validateManagementWriteLockout(orgID, func(draft *policyDraft) error {
+			next := make([]shared.ServiceObject, 0, len(draft.serviceObjects))
+			found := false
+			for _, obj := range draft.serviceObjects {
+				if obj.ID == objectID {
+					found = true
+					continue
+				}
+				next = append(next, obj)
+			}
+			if !found {
+				return ErrNotFound
+			}
+			draft.serviceObjects = next
+			return nil
+		})
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				writeAPIError(w, http.StatusNotFound, "NOT_FOUND", "service object not found", nil)
+				return
+			}
+			writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to validate lockout risk for service object delete", map[string]any{"error": err.Error()})
+			return
+		}
+		if len(lockoutIssues) > 0 {
+			writeAPIError(w, http.StatusConflict, "LOCKOUT_RISK_DETECTED", "candidate policy failed lockout-prevention checks", map[string]any{"issues": lockoutIssues})
 			return
 		}
 		err = s.store.DeleteServiceObject(orgID, objectID)
@@ -579,6 +713,21 @@ func (s *Server) handleRules(w http.ResponseWriter, r *http.Request, orgID, rule
 			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), nil)
 			return
 		}
+		if strings.TrimSpace(req.ID) == "" {
+			req.ID = uuid.NewString()
+		}
+		lockoutIssues, err := s.validateManagementWriteLockout(orgID, func(draft *policyDraft) error {
+			draft.rules = append(draft.rules, req)
+			return nil
+		})
+		if err != nil {
+			writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to validate lockout risk for rule create", map[string]any{"error": err.Error()})
+			return
+		}
+		if len(lockoutIssues) > 0 {
+			writeAPIError(w, http.StatusConflict, "LOCKOUT_RISK_DETECTED", "candidate policy failed lockout-prevention checks", map[string]any{"issues": lockoutIssues})
+			return
+		}
 		created, err := s.store.CreateRule(orgID, req)
 		if err != nil {
 			if errors.Is(err, ErrRulePriorityConflict) {
@@ -609,6 +758,27 @@ func (s *Server) handleRules(w http.ResponseWriter, r *http.Request, orgID, rule
 			return
 		}
 		req.ID = ruleID
+		lockoutIssues, err := s.validateManagementWriteLockout(orgID, func(draft *policyDraft) error {
+			for idx, rule := range draft.rules {
+				if rule.ID == ruleID {
+					draft.rules[idx] = req
+					return nil
+				}
+			}
+			return ErrNotFound
+		})
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				writeAPIError(w, http.StatusNotFound, "NOT_FOUND", "rule not found", nil)
+				return
+			}
+			writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to validate lockout risk for rule update", map[string]any{"error": err.Error()})
+			return
+		}
+		if len(lockoutIssues) > 0 {
+			writeAPIError(w, http.StatusConflict, "LOCKOUT_RISK_DETECTED", "candidate policy failed lockout-prevention checks", map[string]any{"issues": lockoutIssues})
+			return
+		}
 		updated, err := s.store.UpdateRule(orgID, ruleID, req)
 		if err != nil {
 			switch {
@@ -630,7 +800,35 @@ func (s *Server) handleRules(w http.ResponseWriter, r *http.Request, orgID, rule
 			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "rule id is required in path", nil)
 			return
 		}
-		err := s.store.DeleteRule(orgID, ruleID)
+		lockoutIssues, err := s.validateManagementWriteLockout(orgID, func(draft *policyDraft) error {
+			next := make([]shared.Rule, 0, len(draft.rules))
+			found := false
+			for _, rule := range draft.rules {
+				if rule.ID == ruleID {
+					found = true
+					continue
+				}
+				next = append(next, rule)
+			}
+			if !found {
+				return ErrNotFound
+			}
+			draft.rules = next
+			return nil
+		})
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				writeAPIError(w, http.StatusNotFound, "NOT_FOUND", "rule not found", nil)
+				return
+			}
+			writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to validate lockout risk for rule delete", map[string]any{"error": err.Error()})
+			return
+		}
+		if len(lockoutIssues) > 0 {
+			writeAPIError(w, http.StatusConflict, "LOCKOUT_RISK_DETECTED", "candidate policy failed lockout-prevention checks", map[string]any{"issues": lockoutIssues})
+			return
+		}
+		err = s.store.DeleteRule(orgID, ruleID)
 		if err != nil {
 			if errors.Is(err, ErrNotFound) {
 				writeAPIError(w, http.StatusNotFound, "NOT_FOUND", "rule not found", nil)
@@ -670,6 +868,12 @@ func validateServiceObjectPayload(req *shared.ServiceObject) error {
 }
 
 func validateRulePayload(req *shared.Rule) error {
+	if strings.TrimSpace(req.Table) == "" {
+		req.Table = "inet"
+	}
+	if strings.TrimSpace(req.Chain) == "" {
+		req.Chain = "input"
+	}
 	if req.Priority < 200 {
 		return errors.New("priority must be >= 200 (0-199 reserved for inline safety rules)")
 	}
@@ -687,6 +891,46 @@ func validateRulePayload(req *shared.Rule) error {
 		req.Service.Type = "any"
 	}
 	return nil
+}
+
+func (s *Server) validateManagementWriteLockout(orgID string, mutate func(*policyDraft) error) ([]shared.ValidationIssue, error) {
+	draft, err := s.loadPolicyDraft(orgID)
+	if err != nil {
+		return nil, err
+	}
+	if err := mutate(&draft); err != nil {
+		return nil, err
+	}
+
+	candidate := s.buildPolicyFromData("management-write-preflight", draft.networkObjects, draft.serviceObjects, draft.rules)
+	validationErrors, _ := validateCandidatePolicy(candidate, s.cfg)
+	issues := make([]shared.ValidationIssue, 0)
+	for _, v := range validationErrors {
+		if strings.EqualFold(v.Code, "LOCKOUT_RISK_DETECTED") {
+			issues = append(issues, v)
+		}
+	}
+	return issues, nil
+}
+
+func (s *Server) loadPolicyDraft(orgID string) (policyDraft, error) {
+	networkObjects, err := s.store.ListNetworkObjects(orgID)
+	if err != nil {
+		return policyDraft{}, err
+	}
+	serviceObjects, err := s.store.ListServiceObjects(orgID)
+	if err != nil {
+		return policyDraft{}, err
+	}
+	rules, err := s.store.ListRules(orgID)
+	if err != nil {
+		return policyDraft{}, err
+	}
+	return policyDraft{
+		networkObjects: networkObjects,
+		serviceObjects: serviceObjects,
+		rules:          rules,
+	}, nil
 }
 
 func (s *Server) authenticateAgent(w http.ResponseWriter, r *http.Request) (*TokenClaims, bool) {
@@ -862,6 +1106,10 @@ func (s *Server) buildPolicy(agentID string) shared.Policy {
 		dbRules = []shared.Rule{}
 	}
 
+	return s.buildPolicyFromData(agentID, dbNetworks, dbServices, dbRules)
+}
+
+func (s *Server) buildPolicyFromData(agentID string, dbNetworks []shared.NetworkObject, dbServices []shared.ServiceObject, dbRules []shared.Rule) shared.Policy {
 	inlineServices := s.inlineServiceObjects()
 	inlineRules := s.inlineSafetyRules()
 	serviceObjects := mergeServiceObjects(inlineServices, dbServices)

@@ -77,7 +77,7 @@ This document is the current POC status snapshot (updated after implementation w
 - [x] Add reference safety checks before deletion
 
 ## Priority 3 - Improve policy safety and operability
-- [ ] Add control-plane-side lockout validation in CRUD write path
+- [x] Add control-plane-side lockout validation in CRUD write path
 - [ ] Add explicit policy generation diagnostics endpoint
 - [ ] Add optional dry-run apply endpoint/reporting
 

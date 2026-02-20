@@ -184,6 +184,7 @@ Notes:
 - Priorities `0-199` are reserved for inline safety rules (SSH/API LAN allow and control-plane egress).
 - Custom rules should use priority `>= 200`.
 - Deleting a network/service object returns `409 CONFLICT` when it is still referenced by one or more rules.
+- CRUD write requests run a control-plane lockout preflight check and return `409 LOCKOUT_RISK_DETECTED` if management access safety would be violated.
 
 ## Policy Validation API (pre-flight)
 
