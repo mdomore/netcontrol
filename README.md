@@ -224,6 +224,30 @@ curl -s "http://127.0.0.1:8080/v1/config/diagnostics?agent_id=diag-agent" \
   -H "Authorization: Bearer ${MGMT_READ_TOKEN}" | python3 -m json.tool
 ```
 
+## Policy Dry-Run Apply API
+
+Endpoint:
+- `POST /v1/config/dry-run`
+
+Behavior:
+- management token required (`Authorization: Bearer ...` or `X-API-Key`)
+- simulates policy apply without changing firewall state
+- returns:
+  - `would_apply` result
+  - validation details
+  - status-style dry-run report
+  - policy checksum
+  - optional full policy payload when `include_policy=true`
+
+Example:
+
+```bash
+curl -s -X POST "http://127.0.0.1:8080/v1/config/dry-run" \
+  -H "Authorization: Bearer ${MGMT_READ_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{"agent_id":"dry-run-test","include_policy":true}' | python3 -m json.tool
+```
+
 ## Agent systemd service (optional)
 
 Templates are provided in `deploy/systemd/`:

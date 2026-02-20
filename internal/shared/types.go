@@ -210,3 +210,23 @@ type PolicyValidationResponse struct {
 	Warnings  []ValidationIssue `json:"warnings"`
 	Timestamp string            `json:"timestamp"`
 }
+
+type PolicyDryRunRequest struct {
+	OrganizationID string `json:"organization_id,omitempty"`
+	AgentID        string `json:"agent_id,omitempty"`
+	IncludePolicy  bool   `json:"include_policy,omitempty"`
+}
+
+type PolicyDryRunResponse struct {
+	DryRun         bool                     `json:"dry_run"`
+	OrganizationID string                   `json:"organization_id"`
+	AgentID        string                   `json:"agent_id"`
+	PolicyID       string                   `json:"policy_id"`
+	PolicyChecksum string                   `json:"policy_checksum"`
+	WouldApply     bool                     `json:"would_apply"`
+	Validation     PolicyValidationResponse `json:"validation"`
+	Report         StatusReport             `json:"report"`
+	LoadWarnings   []string                 `json:"load_warnings,omitempty"`
+	Policy         *Policy                  `json:"policy,omitempty"`
+	Timestamp      string                   `json:"timestamp"`
+}

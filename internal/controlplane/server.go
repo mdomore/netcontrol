@@ -1,7 +1,9 @@
 package controlplane
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -81,6 +83,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/v1/config/pull", s.handleConfigPull)
 	s.mux.HandleFunc("/v1/config/validate", s.handleConfigValidate)
 	s.mux.HandleFunc("/v1/config/diagnostics", s.handleConfigDiagnostics)
+	s.mux.HandleFunc("/v1/config/dry-run", s.handleConfigDryRun)
 	s.mux.HandleFunc("/v1/status/report", s.handleStatusReport)
 	s.mux.HandleFunc("/api/organizations/", s.handleManagementAPI)
 }
@@ -312,6 +315,77 @@ func (s *Server) handleConfigDiagnostics(w http.ResponseWriter, r *http.Request)
 	})
 
 	log.Printf("config diagnostics served org_id=%s agent_id=%s valid=%t", orgID, agentID, len(validationErrors) == 0)
+}
+
+func (s *Server) handleConfigDryRun(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed", nil)
+		return
+	}
+
+	_, ok := s.authenticateManagementAPI(w, r)
+	if !ok {
+		return
+	}
+
+	var req shared.PolicyDryRunRequest
+	if err := decodeOptionalJSONBody(r, &req); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_PAYLOAD", "invalid dry-run payload", map[string]any{"error": err.Error()})
+		return
+	}
+
+	orgID := strings.TrimSpace(req.OrganizationID)
+	if orgID == "" {
+		orgID = s.cfg.OrganizationID
+	}
+	if orgID != s.cfg.OrganizationID {
+		writeAPIError(w, http.StatusForbidden, "VALIDATION_ERROR", "organization not allowed", nil)
+		return
+	}
+
+	agentID := strings.TrimSpace(req.AgentID)
+	if agentID == "" {
+		agentID = "dry-run"
+	}
+
+	start := time.Now()
+	diagnostics := s.generatePolicyDiagnostics(orgID, agentID)
+	validationErrors, warnings := validateCandidatePolicy(diagnostics.Policy, s.cfg)
+	validation := shared.PolicyValidationResponse{
+		Valid:     len(validationErrors) == 0,
+		Errors:    validationErrors,
+		Warnings:  warnings,
+		Timestamp: time.Now().UTC().Format(time.RFC3339),
+	}
+
+	policyRaw, err := json.Marshal(diagnostics.Policy)
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to encode policy for dry-run checksum", map[string]any{"error": err.Error()})
+		return
+	}
+	sum := sha256.Sum256(policyRaw)
+	policyChecksum := hex.EncodeToString(sum[:])
+
+	report := buildDryRunStatusReport(agentID, diagnostics.Policy, validation, policyChecksum, int(time.Since(start).Milliseconds()))
+	response := shared.PolicyDryRunResponse{
+		DryRun:         true,
+		OrganizationID: orgID,
+		AgentID:        agentID,
+		PolicyID:       diagnostics.Policy.PolicyID,
+		PolicyChecksum: policyChecksum,
+		WouldApply:     validation.Valid,
+		Validation:     validation,
+		Report:         report,
+		LoadWarnings:   diagnostics.LoadWarnings,
+		Timestamp:      time.Now().UTC().Format(time.RFC3339),
+	}
+	if req.IncludePolicy {
+		policyCopy := diagnostics.Policy
+		response.Policy = &policyCopy
+	}
+
+	writeJSON(w, http.StatusOK, response)
+	log.Printf("config dry-run org_id=%s agent_id=%s would_apply=%t", orgID, agentID, response.WouldApply)
 }
 
 func (s *Server) handleStatusReport(w http.ResponseWriter, r *http.Request) {
@@ -966,6 +1040,61 @@ func validateRulePayload(req *shared.Rule) error {
 	return nil
 }
 
+func buildDryRunStatusReport(agentID string, policy shared.Policy, validation shared.PolicyValidationResponse, checksum string, execMS int) shared.StatusReport {
+	errorsOut := validationIssuesToStatusErrors(validation.Errors)
+	errorsOut = append(errorsOut, validationIssuesToStatusErrors(validation.Warnings)...)
+	errorsOut = append(errorsOut, shared.StatusError{
+		Code:      "DRY_RUN_ONLY",
+		Message:   "dry-run simulation only; no firewall changes were applied",
+		Severity:  "warning",
+		Timestamp: time.Now().UTC().Format(time.RFC3339),
+	})
+
+	status := "success"
+	rulesApplied := len(policy.Rules)
+	rulesFailed := 0
+	if !validation.Valid {
+		status = "failure"
+		rulesApplied = 0
+		rulesFailed = len(policy.Rules)
+	}
+
+	return shared.StatusReport{
+		AgentID:   agentID,
+		PolicyID:  policy.PolicyID,
+		Timestamp: time.Now().UTC().Format(time.RFC3339),
+		Status:    status,
+		Checksum:  checksum,
+		Metrics: shared.StatusMetrics{
+			RulesApplied:    rulesApplied,
+			RulesFailed:     rulesFailed,
+			ExecutionTimeMS: execMS,
+		},
+		Errors: errorsOut,
+	}
+}
+
+func validationIssuesToStatusErrors(items []shared.ValidationIssue) []shared.StatusError {
+	out := make([]shared.StatusError, 0, len(items))
+	for _, item := range items {
+		severity := strings.ToLower(strings.TrimSpace(item.Severity))
+		if severity == "" {
+			severity = "error"
+		}
+		msg := item.Message
+		if strings.TrimSpace(item.Field) != "" {
+			msg = fmt.Sprintf("%s (%s)", item.Message, item.Field)
+		}
+		out = append(out, shared.StatusError{
+			Code:      item.Code,
+			Message:   msg,
+			Severity:  severity,
+			Timestamp: time.Now().UTC().Format(time.RFC3339),
+		})
+	}
+	return out
+}
+
 func (s *Server) validateManagementWriteLockout(orgID string, mutate func(*policyDraft) error) ([]shared.ValidationIssue, error) {
 	draft, err := s.loadPolicyDraft(orgID)
 	if err != nil {
@@ -1426,6 +1555,25 @@ func decodeJSONBody(r *http.Request, out any) error {
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil {
 		return err
+	}
+
+	dec := json.NewDecoder(io.NopCloser(io.MultiReader(bytesReader(body))))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(out); err != nil {
+		return err
+	}
+	return nil
+}
+
+func decodeOptionalJSONBody(r *http.Request, out any) error {
+	defer r.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(body)) == "" {
+		return nil
 	}
 
 	dec := json.NewDecoder(io.NopCloser(io.MultiReader(bytesReader(body))))

@@ -11,6 +11,7 @@ This document is the current POC status snapshot (updated after implementation w
   - `POST /v1/auth/refresh`
   - `GET /v1/config/pull`
   - `POST /v1/config/validate`
+  - `POST /v1/config/dry-run`
   - `POST /v1/status/report`
 - [x] Management CRUD endpoints (POC):
   - `GET/POST /api/organizations/{org_id}/objects/network`
@@ -79,7 +80,7 @@ This document is the current POC status snapshot (updated after implementation w
 ## Priority 3 - Improve policy safety and operability
 - [x] Add control-plane-side lockout validation in CRUD write path
 - [x] Add explicit policy generation diagnostics endpoint
-- [ ] Add optional dry-run apply endpoint/reporting
+- [x] Add optional dry-run apply endpoint/reporting
 
 ## Priority 4 - UI foundation (before long-term features)
 - [ ] Select frontend stack and project structure (simple web UI first)
