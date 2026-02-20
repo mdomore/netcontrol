@@ -27,6 +27,7 @@ type Config struct {
 	PollInterval    time.Duration
 	NftMode         string
 	BackupDir       string
+	StateFile       string
 	HTTPTimeout     time.Duration
 	RunOnce         bool
 }
@@ -40,24 +41,54 @@ type registrationState struct {
 }
 
 func Run(ctx context.Context, cfg Config) error {
-	state, err := register(ctx, cfg)
+	state, loaded, err := loadState(cfg.StateFile)
 	if err != nil {
-		return fmt.Errorf("registration failed: %w", err)
+		log.Printf("warning: failed to load state file: %v", err)
 	}
+	if loaded {
+		log.Printf("loaded persisted agent state agent_id=%s", state.AgentID)
+	} else {
+		state, err = register(ctx, cfg)
+		if err != nil {
+			return fmt.Errorf("registration failed: %w", err)
+		}
+		if err := saveState(cfg.StateFile, state); err != nil {
+			log.Printf("warning: failed to persist registration state: %v", err)
+		}
+	}
+
 	if cfg.PollInterval > 0 {
 		state.PollInterval = cfg.PollInterval
 	}
 	if state.PollInterval <= 0 {
 		state.PollInterval = 60 * time.Second
 	}
+	if err := saveState(cfg.StateFile, state); err != nil {
+		log.Printf("warning: failed to persist poll interval override: %v", err)
+	}
 
 	if cfg.RunOnce {
-		return runPollCycle(ctx, cfg, &state)
+		if err := runPollCycle(ctx, cfg, &state); err != nil {
+			if errors.Is(err, errSessionInvalid) {
+				if recoverErr := recoverSession(ctx, cfg, &state, err); recoverErr != nil {
+					return recoverErr
+				}
+				return runPollCycle(ctx, cfg, &state)
+			}
+			return err
+		}
+		return nil
 	}
 
 	log.Printf("agent polling loop started interval=%s", state.PollInterval)
 	if err := runPollCycle(ctx, cfg, &state); err != nil {
-		log.Printf("poll cycle failed: %v", err)
+		if errors.Is(err, errSessionInvalid) {
+			if recoverErr := recoverSession(ctx, cfg, &state, err); recoverErr != nil {
+				log.Printf("poll cycle failed: %v", recoverErr)
+			}
+		} else {
+			log.Printf("poll cycle failed: %v", err)
+		}
 	}
 
 	ticker := time.NewTicker(state.PollInterval)
@@ -69,19 +100,26 @@ func Run(ctx context.Context, cfg Config) error {
 			return nil
 		case <-ticker.C:
 			if err := runPollCycle(ctx, cfg, &state); err != nil {
-				log.Printf("poll cycle failed: %v", err)
+				if errors.Is(err, errSessionInvalid) {
+					if recoverErr := recoverSession(ctx, cfg, &state, err); recoverErr != nil {
+						log.Printf("poll cycle failed: %v", recoverErr)
+					}
+				} else {
+					log.Printf("poll cycle failed: %v", err)
+				}
 			}
 		}
 	}
 }
 
 var errUnauthorized = errors.New("unauthorized")
+var errSessionInvalid = errors.New("session invalid")
 
 func runPollCycle(ctx context.Context, cfg Config, state *registrationState) error {
 	policy, unchanged, err := pullPolicy(ctx, cfg, state.AccessToken, state.LastPolicyID)
 	if errors.Is(err, errUnauthorized) {
 		if refreshErr := refreshAccessToken(ctx, cfg, state); refreshErr != nil {
-			return fmt.Errorf("policy pull unauthorized and refresh failed: %w", refreshErr)
+			return fmt.Errorf("%w: policy pull unauthorized and refresh failed: %v", errSessionInvalid, refreshErr)
 		}
 		policy, unchanged, err = pullPolicy(ctx, cfg, state.AccessToken, state.LastPolicyID)
 	}
@@ -95,7 +133,7 @@ func runPollCycle(ctx context.Context, cfg Config, state *registrationState) err
 	report := processPolicy(state.AgentID, cfg, policy)
 	if err := sendStatus(ctx, cfg, state.AccessToken, report); errors.Is(err, errUnauthorized) {
 		if refreshErr := refreshAccessToken(ctx, cfg, state); refreshErr != nil {
-			return fmt.Errorf("status report unauthorized and refresh failed: %w", refreshErr)
+			return fmt.Errorf("%w: status report unauthorized and refresh failed: %v", errSessionInvalid, refreshErr)
 		}
 		if retryErr := sendStatus(ctx, cfg, state.AccessToken, report); retryErr != nil {
 			return fmt.Errorf("status report retry failed: %w", retryErr)
@@ -105,7 +143,32 @@ func runPollCycle(ctx context.Context, cfg Config, state *registrationState) err
 	}
 
 	state.LastPolicyID = policy.PolicyID
+	if err := saveState(cfg.StateFile, *state); err != nil {
+		log.Printf("warning: failed to persist state after policy cycle: %v", err)
+	}
 	log.Printf("policy processed policy_id=%s status=%s", report.PolicyID, report.Status)
+	return nil
+}
+
+func recoverSession(ctx context.Context, cfg Config, state *registrationState, reason error) error {
+	if strings.TrimSpace(cfg.ActivationToken) == "" {
+		return fmt.Errorf("%v; activation token not provided for re-registration", reason)
+	}
+
+	log.Printf("session invalid, attempting re-registration")
+	newState, err := register(ctx, cfg)
+	if err != nil {
+		return fmt.Errorf("%v; re-registration failed: %w", reason, err)
+	}
+	newState.LastPolicyID = ""
+	if cfg.PollInterval > 0 {
+		newState.PollInterval = cfg.PollInterval
+	}
+
+	*state = newState
+	if err := saveState(cfg.StateFile, *state); err != nil {
+		log.Printf("warning: failed to persist recovered session: %v", err)
+	}
 	return nil
 }
 
@@ -170,6 +233,10 @@ func hasErrorSeverity(items []shared.StatusError) bool {
 }
 
 func register(ctx context.Context, cfg Config) (registrationState, error) {
+	if strings.TrimSpace(cfg.ActivationToken) == "" {
+		return registrationState{}, errors.New("activation token is required for registration")
+	}
+
 	req := shared.RegistrationRequest{
 		Hostname: cfg.Hostname,
 		OS: shared.OSInfo{
@@ -309,8 +376,88 @@ func refreshAccessToken(ctx context.Context, cfg Config, state *registrationStat
 	}
 
 	state.AccessToken = refreshResp.AccessToken
+	if err := saveState(cfg.StateFile, *state); err != nil {
+		log.Printf("warning: failed to persist refreshed token: %v", err)
+	}
 	log.Printf("access token refreshed agent_id=%s", state.AgentID)
 	return nil
+}
+
+type persistedState struct {
+	AgentID             string `json:"agent_id"`
+	AccessToken         string `json:"access_token"`
+	RefreshToken        string `json:"refresh_token"`
+	PollIntervalSeconds int    `json:"poll_interval_seconds"`
+	LastPolicyID        string `json:"last_policy_id"`
+	UpdatedAt           string `json:"updated_at"`
+}
+
+func loadState(path string) (registrationState, bool, error) {
+	if strings.TrimSpace(path) == "" {
+		return registrationState{}, false, nil
+	}
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return registrationState{}, false, nil
+		}
+		return registrationState{}, false, err
+	}
+
+	var st persistedState
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return registrationState{}, false, err
+	}
+	if st.AgentID == "" || st.AccessToken == "" || st.RefreshToken == "" {
+		return registrationState{}, false, errors.New("state file missing required fields")
+	}
+
+	pollInterval := 60 * time.Second
+	if st.PollIntervalSeconds > 0 {
+		pollInterval = time.Duration(st.PollIntervalSeconds) * time.Second
+	}
+
+	return registrationState{
+		AgentID:      st.AgentID,
+		AccessToken:  st.AccessToken,
+		RefreshToken: st.RefreshToken,
+		PollInterval: pollInterval,
+		LastPolicyID: st.LastPolicyID,
+	}, true, nil
+}
+
+func saveState(path string, state registrationState) error {
+	if strings.TrimSpace(path) == "" {
+		return nil
+	}
+	if state.AgentID == "" || state.AccessToken == "" || state.RefreshToken == "" {
+		return errors.New("cannot persist incomplete registration state")
+	}
+
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+
+	payload := persistedState{
+		AgentID:             state.AgentID,
+		AccessToken:         state.AccessToken,
+		RefreshToken:        state.RefreshToken,
+		PollIntervalSeconds: int(state.PollInterval.Seconds()),
+		LastPolicyID:        state.LastPolicyID,
+		UpdatedAt:           time.Now().UTC().Format(time.RFC3339),
+	}
+
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+
+	tempPath := path + ".tmp"
+	if err := os.WriteFile(tempPath, raw, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tempPath, path)
 }
 
 func validatePolicy(policy shared.Policy) error {

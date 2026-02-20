@@ -5,6 +5,7 @@ import (
 	"flag"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -15,8 +16,9 @@ func main() {
 	controlPlaneURL := flag.String("control-plane-url", envOrDefault("NETCONTROL_CONTROL_PLANE_URL", "http://127.0.0.1:8080"), "Control Plane base URL")
 	activationToken := flag.String("activation-token", envOrDefault("NETCONTROL_ACTIVATION_TOKEN", "act_demo_token"), "Activation token")
 	hostname := flag.String("hostname", envOrDefault("NETCONTROL_AGENT_HOSTNAME", ""), "Agent hostname (auto-detected if empty)")
-	nftMode := flag.String("nft-mode", envOrDefault("NETCONTROL_NFT_MODE", "mock"), "nftables mode: mock, check, apply")
+	nftMode := flag.String("nft-mode", defaultNftMode(), "nftables mode: mock, check, apply")
 	backupDir := flag.String("backup-dir", envOrDefault("NETCONTROL_BACKUP_PATH", "/tmp/netcontrol/backups"), "Backup directory")
+	stateFile := flag.String("state-file", envOrDefault("NETCONTROL_STATE_FILE", defaultStateFilePath()), "Persistent agent state file")
 	pollInterval := flag.Duration("poll-interval", envDurationOrDefault("NETCONTROL_POLL_INTERVAL", 0), "Policy polling interval override (e.g. 30s, 1m)")
 	httpTimeout := flag.Duration("http-timeout", envDurationOrDefault("NETCONTROL_HTTP_TIMEOUT", 15*time.Second), "HTTP timeout")
 	runOnce := flag.Bool("once", envBoolOrDefault("NETCONTROL_RUN_ONCE", false), "Run one polling cycle then exit")
@@ -37,6 +39,7 @@ func main() {
 		PollInterval:    *pollInterval,
 		NftMode:         strings.ToLower(strings.TrimSpace(*nftMode)),
 		BackupDir:       *backupDir,
+		StateFile:       *stateFile,
 		HTTPTimeout:     *httpTimeout,
 		RunOnce:         *runOnce,
 	}
@@ -53,6 +56,30 @@ func main() {
 	} else {
 		log.Printf("agent stopped")
 	}
+}
+
+func defaultNftMode() string {
+	nc := strings.TrimSpace(os.Getenv("NETCONTROL_NFT_MODE"))
+	legacy := strings.TrimSpace(os.Getenv("NFT_MODE"))
+
+	if nc != "" && legacy != "" && !strings.EqualFold(nc, legacy) {
+		log.Printf("warning: NETCONTROL_NFT_MODE=%q overrides NFT_MODE=%q", nc, legacy)
+	}
+	if nc != "" {
+		return nc
+	}
+	if legacy != "" {
+		return legacy
+	}
+	return "mock"
+}
+
+func defaultStateFilePath() string {
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return ".netcontrol/agent-state.json"
+	}
+	return filepath.Join(home, ".netcontrol", "agent-state.json")
 }
 
 func envOrDefault(key, fallback string) string {

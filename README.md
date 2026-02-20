@@ -79,10 +79,33 @@ Run a local end-to-end smoke test:
 ```
 
 Useful environment variables:
-- `ACTIVATION_TOKEN` (default: `act_demo_token`)
-- `CONTROL_PLANE_URL` (default: `http://127.0.0.1:8080`)
-- `NFT_MODE` (`mock`, `check`, or `apply`; default: `mock`)
-- `RUN_ONCE` (`true` for one cycle, `false` for daemon mode; default in script: `true`)
+- `NETCONTROL_ACTIVATION_TOKEN` (default: `act_demo_token`)
+- `NETCONTROL_CONTROL_PLANE_URL` (default: `http://127.0.0.1:8080`)
+- `NETCONTROL_NFT_MODE` (`mock`, `check`, or `apply`; default: `mock`)
+- `NETCONTROL_RUN_ONCE` (`true` for one cycle, `false` for daemon mode)
+- `NETCONTROL_STATE_FILE` (default: `~/.netcontrol/agent-state.json`)
+
+Notes:
+- Activation tokens are single-use by design.
+- Agent credentials are now persisted to `NETCONTROL_STATE_FILE`, so restarts should reuse saved tokens instead of re-registering.
+- `NFT_MODE` is supported as a legacy alias, but `NETCONTROL_NFT_MODE` takes precedence.
+
+## Agent systemd service (optional)
+
+Templates are provided in `deploy/systemd/`:
+- `netcontrol-agent.service`
+- `agent.env.example`
+
+Minimal install steps on VM:
+
+```bash
+sudo cp deploy/systemd/netcontrol-agent.service /etc/systemd/system/
+sudo mkdir -p /etc/netcontrol
+sudo cp deploy/systemd/agent.env.example /etc/netcontrol/agent.env
+sudo systemctl daemon-reload
+sudo systemctl enable --now netcontrol-agent
+sudo systemctl status netcontrol-agent
+```
 
 ## License
 
