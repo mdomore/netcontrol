@@ -62,13 +62,31 @@ Goal: enable safe interaction with Control Plane through an LLM assistant.
 - Start with read visibility and assisted operations only.
 - Move to controlled write operations only after approval/audit controls are proven.
 
+## Priority E - Simple configuration auditability for users
+
+Goal: provide non-expert-friendly auditing workflows for configuration history and compliance checks.
+
+- [ ] Add audit timeline view (who changed what, when, and why)
+- [ ] Add per-change and per-policy human-readable diff view
+- [ ] Add filtering by agent/group/object/rule/action/user/date
+- [ ] Add "show current effective policy" vs "last known applied policy" views
+- [ ] Add one-click exports (JSON, Markdown, PDF) for audits
+- [ ] Add signed change attestations (optional) for high-trust environments
+- [ ] Add compliance-style reports (e.g., monthly change summary, rollback events, lockout-prevention events)
+- [ ] Add immutable audit event retention policy controls
+
+### Notes
+- Keep the first audit UX simple and operator-focused.
+- Reuse Git versioning and status-report data as source records.
+
 ## Suggested delivery order
 
 1. Git config versioning foundation (audit + rollback)
 2. Ansible roles/playbooks for day-2 operations
 3. Terraform modules for repeatable environment provisioning
 4. LLM + MCP read-only integration
-5. Optional GitOps flow (PR-driven policy promotion + approved LLM proposals)
+5. Simple user-facing audit and reporting features
+6. Optional GitOps flow (PR-driven policy promotion + approved LLM proposals)
 
 ## Out of scope for current POC
 
