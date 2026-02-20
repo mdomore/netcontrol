@@ -9,11 +9,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/mdomore/netcontrol/internal/shared"
 	_ "modernc.org/sqlite"
 )
 
 var ErrAgentAlreadyRegistered = errors.New("agent already registered")
+var ErrObjectAlreadyExists = errors.New("object already exists")
+var ErrRulePriorityConflict = errors.New("rule priority conflict")
 
 type AgentRecord struct {
 	ID           string    `json:"id"`
@@ -135,6 +138,52 @@ CREATE TABLE IF NOT EXISTS status_reports (
     payload TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS network_objects (
+    id TEXT PRIMARY KEY,
+    organization_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    type TEXT NOT NULL,
+    values_json TEXT NOT NULL,
+    description TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(organization_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS service_objects (
+    id TEXT PRIMARY KEY,
+    organization_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    protocol TEXT NOT NULL,
+    ports_json TEXT NOT NULL,
+    description TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(organization_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS firewall_rules (
+    id TEXT PRIMARY KEY,
+    organization_id TEXT NOT NULL,
+    priority INTEGER NOT NULL,
+    table_name TEXT NOT NULL,
+    chain_name TEXT NOT NULL,
+    description TEXT,
+    source_type TEXT NOT NULL,
+    source_value TEXT,
+    destination_type TEXT NOT NULL,
+    destination_value TEXT,
+    service_type TEXT NOT NULL,
+    service_value TEXT,
+    action TEXT NOT NULL,
+    log_prefix TEXT,
+    nat_type TEXT,
+    nat_to TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(organization_id, priority)
+);
 `
 	_, err := s.db.Exec(schema)
 	if err != nil {
@@ -188,4 +237,215 @@ func (s *Store) Close() error {
 		return nil
 	}
 	return s.db.Close()
+}
+
+func (s *Store) CreateNetworkObject(orgID string, in shared.NetworkObject) (shared.NetworkObject, error) {
+	if strings.TrimSpace(in.ID) == "" {
+		in.ID = uuid.NewString()
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	valuesRaw, err := json.Marshal(in.Values)
+	if err != nil {
+		return shared.NetworkObject{}, err
+	}
+
+	_, err = s.db.Exec(
+		`INSERT INTO network_objects(id, organization_id, name, type, values_json, description, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		in.ID,
+		orgID,
+		in.Name,
+		in.Type,
+		string(valuesRaw),
+		in.Description,
+		now,
+		now,
+	)
+	if err != nil {
+		if isUniqueConstraintErr(err) {
+			return shared.NetworkObject{}, ErrObjectAlreadyExists
+		}
+		return shared.NetworkObject{}, err
+	}
+
+	return in, nil
+}
+
+func (s *Store) ListNetworkObjects(orgID string) ([]shared.NetworkObject, error) {
+	rows, err := s.db.Query(
+		`SELECT id, name, type, values_json, description FROM network_objects WHERE organization_id = ? ORDER BY name ASC`,
+		orgID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]shared.NetworkObject, 0)
+	for rows.Next() {
+		var obj shared.NetworkObject
+		var valuesRaw string
+		if err := rows.Scan(&obj.ID, &obj.Name, &obj.Type, &valuesRaw, &obj.Description); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(valuesRaw), &obj.Values); err != nil {
+			return nil, err
+		}
+		out = append(out, obj)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *Store) CreateServiceObject(orgID string, in shared.ServiceObject) (shared.ServiceObject, error) {
+	if strings.TrimSpace(in.ID) == "" {
+		in.ID = uuid.NewString()
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	portsRaw, err := json.Marshal(in.Ports)
+	if err != nil {
+		return shared.ServiceObject{}, err
+	}
+
+	_, err = s.db.Exec(
+		`INSERT INTO service_objects(id, organization_id, name, protocol, ports_json, description, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		in.ID,
+		orgID,
+		in.Name,
+		in.Protocol,
+		string(portsRaw),
+		in.Description,
+		now,
+		now,
+	)
+	if err != nil {
+		if isUniqueConstraintErr(err) {
+			return shared.ServiceObject{}, ErrObjectAlreadyExists
+		}
+		return shared.ServiceObject{}, err
+	}
+	return in, nil
+}
+
+func (s *Store) ListServiceObjects(orgID string) ([]shared.ServiceObject, error) {
+	rows, err := s.db.Query(
+		`SELECT id, name, protocol, ports_json, description FROM service_objects WHERE organization_id = ? ORDER BY name ASC`,
+		orgID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]shared.ServiceObject, 0)
+	for rows.Next() {
+		var obj shared.ServiceObject
+		var portsRaw string
+		if err := rows.Scan(&obj.ID, &obj.Name, &obj.Protocol, &portsRaw, &obj.Description); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(portsRaw), &obj.Ports); err != nil {
+			return nil, err
+		}
+		out = append(out, obj)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *Store) CreateRule(orgID string, in shared.Rule) (shared.Rule, error) {
+	if strings.TrimSpace(in.ID) == "" {
+		in.ID = uuid.NewString()
+	}
+	if strings.TrimSpace(in.Table) == "" {
+		in.Table = "inet"
+	}
+	if strings.TrimSpace(in.Chain) == "" {
+		in.Chain = "input"
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	_, err := s.db.Exec(
+		`INSERT INTO firewall_rules(
+            id, organization_id, priority, table_name, chain_name, description,
+            source_type, source_value, destination_type, destination_value,
+            service_type, service_value, action, log_prefix, nat_type, nat_to,
+            created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		in.ID,
+		orgID,
+		in.Priority,
+		in.Table,
+		in.Chain,
+		in.Description,
+		in.Source.Type,
+		in.Source.Value,
+		in.Destination.Type,
+		in.Destination.Value,
+		in.Service.Type,
+		in.Service.Value,
+		in.Action,
+		in.LogPrefix,
+		in.NAT.Type,
+		in.NAT.To,
+		now,
+		now,
+	)
+	if err != nil {
+		if isUniqueConstraintErr(err) {
+			return shared.Rule{}, ErrRulePriorityConflict
+		}
+		return shared.Rule{}, err
+	}
+	return in, nil
+}
+
+func (s *Store) ListRules(orgID string) ([]shared.Rule, error) {
+	rows, err := s.db.Query(
+		`SELECT id, priority, table_name, chain_name, description,
+                source_type, source_value, destination_type, destination_value,
+                service_type, service_value, action, log_prefix, nat_type, nat_to
+           FROM firewall_rules
+          WHERE organization_id = ?
+       ORDER BY priority ASC`,
+		orgID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]shared.Rule, 0)
+	for rows.Next() {
+		var rule shared.Rule
+		if err := rows.Scan(
+			&rule.ID,
+			&rule.Priority,
+			&rule.Table,
+			&rule.Chain,
+			&rule.Description,
+			&rule.Source.Type,
+			&rule.Source.Value,
+			&rule.Destination.Type,
+			&rule.Destination.Value,
+			&rule.Service.Type,
+			&rule.Service.Value,
+			&rule.Action,
+			&rule.LogPrefix,
+			&rule.NAT.Type,
+			&rule.NAT.To,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, rule)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }

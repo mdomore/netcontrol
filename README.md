@@ -110,6 +110,35 @@ Example (your LAN only):
 NETCONTROL_SSH_ALLOW_CIDRS=192.168.1.0/24 NETCONTROL_SSH_PORT=22 NETCONTROL_API_ALLOW_CIDRS=192.168.1.0/24 NETCONTROL_CONTROL_PLANE_API_PORT=8080 go run ./cmd/controlplane
 ```
 
+## Management API (POC CRUD)
+
+POC CRUD endpoints (no auth yet):
+- `GET/POST /api/organizations/{org_id}/objects/network`
+- `GET/POST /api/organizations/{org_id}/objects/service`
+- `GET/POST /api/organizations/{org_id}/rules`
+
+With default org id:
+- `00000000-0000-0000-0000-000000000001`
+
+Examples:
+
+```bash
+# Create a network object
+curl -s -X POST "http://127.0.0.1:8080/api/organizations/00000000-0000-0000-0000-000000000001/objects/network" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"lan_net","type":"network","values":["192.168.1.0/24"],"description":"local lan"}'
+
+# Create a service object
+curl -s -X POST "http://127.0.0.1:8080/api/organizations/00000000-0000-0000-0000-000000000001/objects/service" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"ssh","protocol":"tcp","ports":["22"]}'
+
+# Create a firewall rule
+curl -s -X POST "http://127.0.0.1:8080/api/organizations/00000000-0000-0000-0000-000000000001/rules" \
+  -H "Content-Type: application/json" \
+  -d '{"priority":200,"table":"inet","chain":"input","source":{"type":"network","value":"192.168.1.0/24"},"destination":{"type":"any","value":""},"service":{"type":"object","value":"svc_ssh"},"action":"accept","description":"allow ssh from lan"}'
+```
+
 ## Agent systemd service (optional)
 
 Templates are provided in `deploy/systemd/`:
