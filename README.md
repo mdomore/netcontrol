@@ -93,6 +93,7 @@ Useful environment variables:
 - `NETCONTROL_CONTROL_PLANE_API_PORT` (default `8080`, used by lockout check when API check enabled)
 - `NETCONTROL_STATE_FILE` (default: `~/.netcontrol/agent-state.json`)
 - `NETCONTROL_DB_PATH` for Control Plane SQLite DB (default: `./netcontrol.db`)
+- `NETCONTROL_MANAGEMENT_API_TOKENS` CSV token list for management API auth (default: `netcontrol-dev-token`)
 
 Notes:
 - Activation tokens are single-use by design.
@@ -121,30 +122,36 @@ NETCONTROL_SSH_ALLOW_CIDRS=192.168.1.0/24 NETCONTROL_SSH_PORT=22 NETCONTROL_API_
 
 ## Management API (POC CRUD)
 
-POC CRUD endpoints (no auth yet):
+POC CRUD endpoints (token auth required):
 - `GET/POST /api/organizations/{org_id}/objects/network`
 - `GET/POST /api/organizations/{org_id}/objects/service`
 - `GET/POST /api/organizations/{org_id}/rules`
 
 With default org id:
 - `00000000-0000-0000-0000-000000000001`
+- default management token: `netcontrol-dev-token` (change with `NETCONTROL_MANAGEMENT_API_TOKENS`)
 
 Examples:
 
 ```bash
+MGMT_TOKEN="netcontrol-dev-token"
+
 # Create a network object
 curl -s -X POST "http://127.0.0.1:8080/api/organizations/00000000-0000-0000-0000-000000000001/objects/network" \
   -H "Content-Type: application/json" \
+  -H "Authorization: Bearer ${MGMT_TOKEN}" \
   -d '{"name":"lan_net","type":"network","values":["192.168.1.0/24"],"description":"local lan"}'
 
 # Create a service object
 curl -s -X POST "http://127.0.0.1:8080/api/organizations/00000000-0000-0000-0000-000000000001/objects/service" \
   -H "Content-Type: application/json" \
+  -H "Authorization: Bearer ${MGMT_TOKEN}" \
   -d '{"name":"ssh","protocol":"tcp","ports":["22"]}'
 
 # Create a firewall rule
 curl -s -X POST "http://127.0.0.1:8080/api/organizations/00000000-0000-0000-0000-000000000001/rules" \
   -H "Content-Type: application/json" \
+  -H "Authorization: Bearer ${MGMT_TOKEN}" \
   -d '{"priority":200,"table":"inet","chain":"input","source":{"type":"network","value":"192.168.1.0/24"},"destination":{"type":"any","value":""},"service":{"type":"object","value":"svc_ssh"},"action":"accept","description":"allow ssh from lan"}'
 ```
 

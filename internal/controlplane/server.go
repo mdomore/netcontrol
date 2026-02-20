@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -269,6 +270,10 @@ func (s *Server) handleStatusReport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleManagementAPI(w http.ResponseWriter, r *http.Request) {
+	if !s.authenticateManagementAPI(w, r) {
+		return
+	}
+
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	if len(parts) < 4 || parts[0] != "api" || parts[1] != "organizations" {
 		writeAPIError(w, http.StatusNotFound, "NOT_FOUND", "endpoint not found", nil)
@@ -446,6 +451,27 @@ func (s *Server) authenticateAgent(w http.ResponseWriter, r *http.Request) (*Tok
 	}
 
 	return claims, true
+}
+
+func (s *Server) authenticateManagementAPI(w http.ResponseWriter, r *http.Request) bool {
+	token := strings.TrimSpace(r.Header.Get("X-API-Key"))
+	if token == "" {
+		bearer, err := parseBearerToken(r.Header.Get("Authorization"))
+		if err != nil {
+			writeAPIError(w, http.StatusUnauthorized, "INVALID_TOKEN", "missing management API token", nil)
+			return false
+		}
+		token = bearer
+	}
+
+	for _, allowed := range s.cfg.ManagementAPITokens {
+		if subtle.ConstantTimeCompare([]byte(token), []byte(allowed)) == 1 {
+			return true
+		}
+	}
+
+	writeAPIError(w, http.StatusUnauthorized, "INVALID_TOKEN", "invalid management API token", nil)
+	return false
 }
 
 func (s *Server) buildPolicy(agentID string) shared.Policy {

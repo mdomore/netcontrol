@@ -53,7 +53,7 @@ This document is the current POC status snapshot (updated after implementation w
 
 ## 3) Known limitations (not done yet)
 
-- Management CRUD API authentication/authorization is still minimal
+- Management CRUD API has token authentication, but authorization is still minimal
 - No UI/dashboard
 - CRUD is GET/POST only (no PUT/DELETE yet)
 - No full policy promotion workflow (dev/staging/prod)
@@ -63,7 +63,7 @@ This document is the current POC status snapshot (updated after implementation w
 ## 4) Short-term roadmap (next implementation iterations)
 
 ## Priority 1 - Secure and harden management API
-- [ ] Add auth for `/api/organizations/...` endpoints
+- [x] Add auth for `/api/organizations/...` endpoints
 - [ ] Add role checks for write operations
 - [ ] Add request audit logging for management changes
 
