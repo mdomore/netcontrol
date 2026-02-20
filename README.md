@@ -84,6 +84,11 @@ Useful environment variables:
 - `NETCONTROL_NFT_MODE` (`mock`, `check`, or `apply`; default: `mock`)
 - `NETCONTROL_RUN_ONCE` (`true` for one cycle, `false` for daemon mode)
 - `NETCONTROL_FORCE_APPLY` (`true` forces one apply cycle even if policy is unchanged)
+- `NETCONTROL_LOCKOUT_CHECK` (`true` by default, validates SSH/API management access before apply)
+- `NETCONTROL_MANAGEMENT_CIDRS` (default private ranges, used by lockout check)
+- `NETCONTROL_SSH_PORT` (default `22`, used by lockout check)
+- `NETCONTROL_LOCKOUT_REQUIRE_API` (`false` by default, require API port allow when enabled)
+- `NETCONTROL_CONTROL_PLANE_API_PORT` (default `8080`, used by lockout check when API check enabled)
 - `NETCONTROL_STATE_FILE` (default: `~/.netcontrol/agent-state.json`)
 - `NETCONTROL_DB_PATH` for Control Plane SQLite DB (default: `./netcontrol.db`)
 

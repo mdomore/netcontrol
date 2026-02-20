@@ -11,9 +11,11 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,6 +33,11 @@ type Config struct {
 	HTTPTimeout     time.Duration
 	RunOnce         bool
 	ForceApply      bool
+	LockoutCheck    bool
+	ManagementCIDRs []string
+	SSHPort         int
+	RequireAPIPort  bool
+	APIPort         int
 }
 
 type registrationState struct {
@@ -118,6 +125,7 @@ func Run(ctx context.Context, cfg Config) error {
 var errUnauthorized = errors.New("unauthorized")
 var errAgentNotFound = errors.New("agent not found")
 var errSessionInvalid = errors.New("session invalid")
+var errLockoutRisk = errors.New("lockout risk detected")
 
 func runPollCycle(ctx context.Context, cfg Config, state *registrationState) error {
 	policy, unchanged, err := pullPolicy(ctx, cfg, state.AccessToken, state.LastPolicyID)
@@ -215,14 +223,18 @@ func recoverSession(ctx context.Context, cfg Config, state *registrationState, r
 func processPolicy(agentID string, cfg Config, policy shared.Policy) shared.StatusReport {
 	log.Printf("applying policy policy_id=%s mode=%s rules=%d", policy.PolicyID, strings.ToLower(strings.TrimSpace(cfg.NftMode)), len(policy.Rules))
 
-	validationErr := validatePolicy(policy)
+	validationErr := validatePolicy(policy, cfg)
 	checksum := ""
 	applyErrors := make([]shared.StatusError, 0)
 
 	startApply := time.Now()
 	if validationErr != nil {
+		code := "POLICY_VALIDATION_FAILED"
+		if errors.Is(validationErr, errLockoutRisk) {
+			code = "LOCKOUT_RISK_DETECTED"
+		}
 		applyErrors = append(applyErrors, shared.StatusError{
-			Code:      "POLICY_VALIDATION_FAILED",
+			Code:      code,
 			Message:   validationErr.Error(),
 			Severity:  "error",
 			Timestamp: time.Now().UTC().Format(time.RFC3339),
@@ -538,7 +550,7 @@ func saveState(path string, state registrationState) error {
 	return os.Rename(tempPath, path)
 }
 
-func validatePolicy(policy shared.Policy) error {
+func validatePolicy(policy shared.Policy, cfg Config) error {
 	if policy.PolicyID == "" {
 		return errors.New("policy_id is required")
 	}
@@ -551,7 +563,247 @@ func validatePolicy(policy shared.Policy) error {
 	if policy.DefaultPolicy.Input == "" || policy.DefaultPolicy.Output == "" || policy.DefaultPolicy.Forward == "" {
 		return errors.New("default_policy input/forward/output are required")
 	}
+	if cfg.LockoutCheck {
+		if err := validateLockoutProtection(policy, cfg); err != nil {
+			return fmt.Errorf("%w: %v", errLockoutRisk, err)
+		}
+	}
 	return nil
+}
+
+func validateLockoutProtection(policy shared.Policy, cfg Config) error {
+	requiredPorts := []int{cfg.SSHPort}
+	if cfg.RequireAPIPort {
+		requiredPorts = append(requiredPorts, cfg.APIPort)
+	}
+
+	mgmtPrefixes, err := parseManagementCIDRs(cfg.ManagementCIDRs)
+	if err != nil {
+		return err
+	}
+
+	serviceByID := make(map[string]shared.ServiceObject, len(policy.Objects.Service))
+	for _, svc := range policy.Objects.Service {
+		serviceByID[strings.TrimSpace(svc.ID)] = svc
+	}
+	networkByID := make(map[string]shared.NetworkObject, len(policy.Objects.Network))
+	for _, obj := range policy.Objects.Network {
+		networkByID[strings.TrimSpace(obj.ID)] = obj
+	}
+
+	for _, port := range requiredPorts {
+		if port <= 0 {
+			continue
+		}
+		if hasInputAcceptForPort(policy.Rules, mgmtPrefixes, serviceByID, networkByID, port) {
+			continue
+		}
+		return fmt.Errorf("no input accept rule protects management access for tcp/%d from configured management CIDRs", port)
+	}
+
+	return nil
+}
+
+func parseManagementCIDRs(items []string) ([]netip.Prefix, error) {
+	out := make([]netip.Prefix, 0, len(items))
+	for _, raw := range items {
+		clean := strings.TrimSpace(raw)
+		if clean == "" {
+			continue
+		}
+		prefix, err := netip.ParsePrefix(clean)
+		if err != nil {
+			return nil, fmt.Errorf("invalid management CIDR %q: %w", clean, err)
+		}
+		out = append(out, prefix.Masked())
+	}
+	if len(out) == 0 {
+		return nil, errors.New("management CIDRs are required when lockout check is enabled")
+	}
+	return out, nil
+}
+
+func hasInputAcceptForPort(
+	rules []shared.Rule,
+	mgmtPrefixes []netip.Prefix,
+	serviceByID map[string]shared.ServiceObject,
+	networkByID map[string]shared.NetworkObject,
+	port int,
+) bool {
+	for _, rule := range rules {
+		if strings.ToLower(strings.TrimSpace(rule.Chain)) != "input" {
+			continue
+		}
+		if strings.ToLower(strings.TrimSpace(rule.Action)) != "accept" {
+			continue
+		}
+		if !sourceAllowsManagement(rule.Source, networkByID, mgmtPrefixes) {
+			continue
+		}
+		if !destinationAllowsSelf(rule.Destination) {
+			continue
+		}
+		if !serviceAllowsPort(rule.Service, serviceByID, port) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func sourceAllowsManagement(source shared.ObjectRef, networkByID map[string]shared.NetworkObject, mgmtPrefixes []netip.Prefix) bool {
+	sourceType := strings.ToLower(strings.TrimSpace(source.Type))
+	switch sourceType {
+	case "", "any":
+		return true
+	case "network":
+		return networkExpressionOverlapsManagement(source.Value, mgmtPrefixes)
+	case "object":
+		obj, ok := networkByID[strings.TrimSpace(source.Value)]
+		if !ok {
+			return false
+		}
+		for _, value := range obj.Values {
+			if networkExpressionOverlapsManagement(value, mgmtPrefixes) {
+				return true
+			}
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+func destinationAllowsSelf(dest shared.ObjectRef) bool {
+	switch strings.ToLower(strings.TrimSpace(dest.Type)) {
+	case "", "any":
+		return true
+	default:
+		return false
+	}
+}
+
+func serviceAllowsPort(serviceRef shared.ObjectRef, serviceByID map[string]shared.ServiceObject, requiredPort int) bool {
+	serviceType := strings.ToLower(strings.TrimSpace(serviceRef.Type))
+	switch serviceType {
+	case "", "any":
+		return true
+	case "object":
+		svc, ok := serviceByID[strings.TrimSpace(serviceRef.Value)]
+		if !ok {
+			return false
+		}
+		protocol := strings.ToLower(strings.TrimSpace(svc.Protocol))
+		if protocol != "" && protocol != "tcp" && protocol != "all" {
+			return false
+		}
+		if len(svc.Ports) == 0 {
+			return protocol == "all"
+		}
+		for _, token := range svc.Ports {
+			if portTokenMatchesRequired(token, requiredPort) {
+				return true
+			}
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+func portTokenMatchesRequired(token string, requiredPort int) bool {
+	clean := strings.TrimSpace(token)
+	if clean == "" {
+		return false
+	}
+	if strings.Contains(clean, "-") {
+		parts := strings.SplitN(clean, "-", 2)
+		if len(parts) != 2 {
+			return false
+		}
+		start, errStart := strconv.Atoi(strings.TrimSpace(parts[0]))
+		end, errEnd := strconv.Atoi(strings.TrimSpace(parts[1]))
+		if errStart != nil || errEnd != nil {
+			return false
+		}
+		if start > end {
+			start, end = end, start
+		}
+		return requiredPort >= start && requiredPort <= end
+	}
+	value, err := strconv.Atoi(clean)
+	if err != nil {
+		return false
+	}
+	return value == requiredPort
+}
+
+func networkExpressionOverlapsManagement(expr string, mgmtPrefixes []netip.Prefix) bool {
+	clean := strings.TrimSpace(expr)
+	if clean == "" {
+		return false
+	}
+
+	if strings.Contains(clean, "/") {
+		prefix, err := netip.ParsePrefix(clean)
+		if err != nil {
+			return false
+		}
+		prefix = prefix.Masked()
+		for _, mgmt := range mgmtPrefixes {
+			if prefixesOverlap(prefix, mgmt) {
+				return true
+			}
+		}
+		return false
+	}
+
+	if strings.Contains(clean, "-") {
+		parts := strings.SplitN(clean, "-", 2)
+		if len(parts) != 2 {
+			return false
+		}
+		start, errStart := netip.ParseAddr(strings.TrimSpace(parts[0]))
+		end, errEnd := netip.ParseAddr(strings.TrimSpace(parts[1]))
+		if errStart != nil || errEnd != nil || start.Is4() != end.Is4() {
+			return false
+		}
+		if start.Compare(end) > 0 {
+			start, end = end, start
+		}
+		for _, mgmt := range mgmtPrefixes {
+			mStart := mgmt.Masked().Addr()
+			if !mStart.IsValid() || mStart.Is4() != start.Is4() {
+				continue
+			}
+			if addrInRange(mStart, start, end) || mgmt.Contains(start) || mgmt.Contains(end) {
+				return true
+			}
+		}
+		return false
+	}
+
+	addr, err := netip.ParseAddr(clean)
+	if err != nil {
+		return false
+	}
+	for _, mgmt := range mgmtPrefixes {
+		if mgmt.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func prefixesOverlap(a, b netip.Prefix) bool {
+	return a.Contains(b.Addr()) || b.Contains(a.Addr())
+}
+
+func addrInRange(addr, start, end netip.Addr) bool {
+	if addr.Compare(start) < 0 {
+		return false
+	}
+	return addr.Compare(end) <= 0
 }
 
 func applyPolicy(cfg Config, policy shared.Policy) (string, []shared.StatusError, error) {

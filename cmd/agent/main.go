@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,6 +24,11 @@ func main() {
 	httpTimeout := flag.Duration("http-timeout", envDurationOrDefault("NETCONTROL_HTTP_TIMEOUT", 15*time.Second), "HTTP timeout")
 	runOnce := flag.Bool("once", envBoolOrDefault("NETCONTROL_RUN_ONCE", false), "Run one polling cycle then exit")
 	forceApply := flag.Bool("force-apply", envBoolOrDefault("NETCONTROL_FORCE_APPLY", false), "Force one policy apply even when policy_id is unchanged")
+	lockoutCheck := flag.Bool("lockout-check", envBoolOrDefault("NETCONTROL_LOCKOUT_CHECK", true), "Enable lockout-prevention validation before apply")
+	managementCIDRs := flag.String("management-cidrs", envOrDefault("NETCONTROL_MANAGEMENT_CIDRS", "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"), "Comma-separated management CIDRs for lockout checks")
+	sshPort := flag.Int("ssh-port", envIntOrDefault("NETCONTROL_SSH_PORT", 22), "SSH port required by lockout-prevention check")
+	lockoutRequireAPI := flag.Bool("lockout-require-api", envBoolOrDefault("NETCONTROL_LOCKOUT_REQUIRE_API", false), "Require API port allow rule in lockout-prevention check")
+	apiPort := flag.Int("api-port", envIntOrDefault("NETCONTROL_CONTROL_PLANE_API_PORT", 8080), "API port used by optional lockout-prevention check")
 	flag.Parse()
 
 	if strings.TrimSpace(*hostname) == "" {
@@ -44,6 +50,11 @@ func main() {
 		HTTPTimeout:     *httpTimeout,
 		RunOnce:         *runOnce,
 		ForceApply:      *forceApply,
+		LockoutCheck:    *lockoutCheck,
+		ManagementCIDRs: parseCSV(*managementCIDRs),
+		SSHPort:         *sshPort,
+		RequireAPIPort:  *lockoutRequireAPI,
+		APIPort:         *apiPort,
 	}
 
 	if cfg.NftMode == "" {
@@ -58,6 +69,18 @@ func main() {
 	} else {
 		log.Printf("agent stopped")
 	}
+}
+
+func parseCSV(raw string) []string {
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		clean := strings.TrimSpace(part)
+		if clean != "" {
+			out = append(out, clean)
+		}
+	}
+	return out
 }
 
 func defaultNftMode() string {
@@ -121,4 +144,16 @@ func envBoolOrDefault(key string, fallback bool) bool {
 	default:
 		return fallback
 	}
+}
+
+func envIntOrDefault(key string, fallback int) int {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil {
+		return fallback
+	}
+	return v
 }
