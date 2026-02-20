@@ -79,6 +79,17 @@
   background: #fff7f7;
 }
 
+.success-panel {
+  border-color: #bbf7d0;
+  background: #f0fdf4;
+}
+
+.success-text {
+  margin: 0;
+  color: #166534;
+  font-weight: 600;
+}
+
 .panel button {
   width: fit-content;
 }
@@ -86,6 +97,37 @@
 .panel ul,
 .panel ol {
   margin-top: 0.5rem;
+}
+
+.crud-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 0.75rem;
+}
+
+.crud-form-grid label {
+  display: grid;
+  gap: 0.35rem;
+  font-weight: 600;
+  font-size: 0.9rem;
+}
+
+.crud-form-grid input,
+.crud-form-grid textarea,
+.crud-form-grid select {
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  padding: 0.55rem 0.65rem;
+  font-size: 0.9rem;
+  font-family: inherit;
+}
+
+.crud-form-grid textarea {
+  resize: vertical;
+}
+
+.full-span {
+  grid-column: 1 / -1;
 }
 
 .meta-text {
@@ -128,6 +170,14 @@
 
 .data-table th {
   background: #f8fafc;
+}
+
+.action-row.compact {
+  margin-top: 0;
+}
+
+.action-row.compact button {
+  padding: 0.35rem 0.55rem;
 }
 
 .empty-cell {

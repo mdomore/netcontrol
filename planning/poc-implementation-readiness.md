@@ -89,7 +89,7 @@ This document is the current POC status snapshot (updated after implementation w
 - [x] Select frontend stack and project structure (simple web UI first)
 - [x] Add login/auth flow for management API token usage in UI
 - [x] Build read-only views (objects, rules, generated policy, diagnostics)
-- [ ] Build CRUD flows for network/service objects and rules
+- [x] Build CRUD flows for network/service objects and rules
 - [ ] Surface lockout/validation conflicts clearly in UI (`LOCKOUT_RISK_DETECTED`, reference conflicts)
 - [ ] Add basic audit/events view for management changes
 
