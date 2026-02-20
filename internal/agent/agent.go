@@ -567,15 +567,34 @@ func applyPolicy(cfg Config, policy shared.Policy) (string, []shared.StatusError
 		if err := runNftCommand("-c", "-f", tempFile.Name()); err != nil {
 			return checksum, warnings, err
 		}
-		if err := backupRuleset(cfg.BackupDir); err != nil {
+		backupPath, backupErr := backupRuleset(cfg.BackupDir)
+		if backupErr != nil {
 			warnings = append(warnings, shared.StatusError{
 				Code:      "BACKUP_FAILED",
-				Message:   "failed to back up current ruleset: " + err.Error(),
+				Message:   "failed to back up current ruleset: " + backupErr.Error(),
+				Severity:  "warning",
+				Timestamp: time.Now().UTC().Format(time.RFC3339),
+			})
+		}
+		if err := deleteNetcontrolTableIfExists(); err != nil {
+			warnings = append(warnings, shared.StatusError{
+				Code:      "TABLE_RESET_FAILED",
+				Message:   "failed to reset netcontrol table before apply: " + err.Error(),
 				Severity:  "warning",
 				Timestamp: time.Now().UTC().Format(time.RFC3339),
 			})
 		}
 		if err := runNftCommand("-f", tempFile.Name()); err != nil {
+			if backupPath != "" {
+				if rollbackErr := runNftCommand("-f", backupPath); rollbackErr != nil {
+					warnings = append(warnings, shared.StatusError{
+						Code:      "ROLLBACK_FAILED",
+						Message:   "failed to restore backup after apply failure: " + rollbackErr.Error(),
+						Severity:  "critical",
+						Timestamp: time.Now().UTC().Format(time.RFC3339),
+					})
+				}
+			}
 			return checksum, warnings, err
 		}
 		return checksum, warnings, nil
@@ -746,20 +765,37 @@ func serviceExprFromRule(rule shared.Rule, serviceByID map[string]shared.Service
 	return fmt.Sprintf("%s dport %s", protocol, port)
 }
 
-func backupRuleset(dir string) error {
+func backupRuleset(dir string) (string, error) {
 	if strings.TrimSpace(dir) == "" {
-		return errors.New("backup directory is empty")
+		return "", errors.New("backup directory is empty")
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
+		return "", err
 	}
 	filename := filepath.Join(dir, "backup_"+time.Now().UTC().Format("20060102_150405")+".nft")
 	cmd := exec.Command("nft", "list", "ruleset")
 	out, err := cmd.Output()
 	if err != nil {
-		return err
+		return "", err
 	}
-	return os.WriteFile(filename, out, 0o600)
+	if err := os.WriteFile(filename, out, 0o600); err != nil {
+		return "", err
+	}
+	return filename, nil
+}
+
+func deleteNetcontrolTableIfExists() error {
+	cmd := exec.Command("nft", "delete", "table", "inet", "netcontrol")
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		return nil
+	}
+
+	msg := strings.ToLower(strings.TrimSpace(string(out)))
+	if strings.Contains(msg, "no such file or directory") || strings.Contains(msg, "not found") {
+		return nil
+	}
+	return fmt.Errorf("delete table failed: %w: %s", err, strings.TrimSpace(string(out)))
 }
 
 func runNftCommand(args ...string) error {
