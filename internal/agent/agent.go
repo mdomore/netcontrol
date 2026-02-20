@@ -614,6 +614,11 @@ func sendStatus(ctx context.Context, cfg Config, accessToken string, report shar
 }
 
 func renderNftablesPolicy(policy shared.Policy) string {
+	serviceByID := make(map[string]shared.ServiceObject, len(policy.Objects.Service))
+	for _, svc := range policy.Objects.Service {
+		serviceByID[svc.ID] = svc
+	}
+
 	rulesByChain := map[string][]shared.Rule{
 		"input":   {},
 		"forward": {},
@@ -629,15 +634,15 @@ func renderNftablesPolicy(policy shared.Policy) string {
 
 	lines := []string{
 		"table inet netcontrol {",
-		renderChain("input", policy.DefaultPolicy.Input, rulesByChain["input"]),
-		renderChain("forward", policy.DefaultPolicy.Forward, rulesByChain["forward"]),
-		renderChain("output", policy.DefaultPolicy.Output, rulesByChain["output"]),
+		renderChain("input", policy.DefaultPolicy.Input, rulesByChain["input"], serviceByID),
+		renderChain("forward", policy.DefaultPolicy.Forward, rulesByChain["forward"], serviceByID),
+		renderChain("output", policy.DefaultPolicy.Output, rulesByChain["output"], serviceByID),
 		"}",
 	}
 	return strings.Join(lines, "\n")
 }
 
-func renderChain(chainName, policyAction string, rules []shared.Rule) string {
+func renderChain(chainName, policyAction string, rules []shared.Rule, serviceByID map[string]shared.ServiceObject) string {
 	var hook string
 	switch chainName {
 	case "input":
@@ -653,20 +658,92 @@ func renderChain(chainName, policyAction string, rules []shared.Rule) string {
 		fmt.Sprintf("    type filter hook %s priority 0; policy %s;", hook, policyAction),
 	}
 
+	if chainName == "input" {
+		// Prevent dropping active sessions and keep localhost functional.
+		lines = append(lines, "    ct state established,related accept")
+		lines = append(lines, "    iif lo accept")
+	}
+
 	for _, rule := range rules {
-		service := "tcp dport 443"
-		if strings.EqualFold(rule.Service.Value, "svc_ssh") {
-			service = "tcp dport 22"
-		}
+		sourceExpr := sourceExprFromRule(rule)
+		destinationExpr := destinationExprFromRule(rule)
+		serviceExpr := serviceExprFromRule(rule, serviceByID)
 		action := strings.ToLower(strings.TrimSpace(rule.Action))
 		if action == "" {
 			action = "drop"
 		}
-		lines = append(lines, fmt.Sprintf("    %s %s comment \"%s\";", service, action, rule.ID))
+
+		parts := make([]string, 0, 6)
+		if sourceExpr != "" {
+			parts = append(parts, sourceExpr)
+		}
+		if destinationExpr != "" {
+			parts = append(parts, destinationExpr)
+		}
+		if serviceExpr != "" {
+			parts = append(parts, serviceExpr)
+		}
+		parts = append(parts, action)
+		parts = append(parts, fmt.Sprintf("comment %q", rule.ID))
+		lines = append(lines, "    "+strings.Join(parts, " ")+";")
 	}
 
 	lines = append(lines, "  }")
 	return strings.Join(lines, "\n")
+}
+
+func sourceExprFromRule(rule shared.Rule) string {
+	switch strings.ToLower(strings.TrimSpace(rule.Source.Type)) {
+	case "network":
+		if strings.TrimSpace(rule.Source.Value) != "" {
+			return "ip saddr " + strings.TrimSpace(rule.Source.Value)
+		}
+	case "any", "":
+		return ""
+	}
+	return ""
+}
+
+func destinationExprFromRule(rule shared.Rule) string {
+	switch strings.ToLower(strings.TrimSpace(rule.Destination.Type)) {
+	case "network":
+		if strings.TrimSpace(rule.Destination.Value) != "" {
+			return "ip daddr " + strings.TrimSpace(rule.Destination.Value)
+		}
+	case "any", "":
+		return ""
+	}
+	return ""
+}
+
+func serviceExprFromRule(rule shared.Rule, serviceByID map[string]shared.ServiceObject) string {
+	serviceType := strings.ToLower(strings.TrimSpace(rule.Service.Type))
+	if serviceType == "any" || serviceType == "" {
+		return ""
+	}
+	if serviceType != "object" {
+		return ""
+	}
+
+	service, ok := serviceByID[strings.TrimSpace(rule.Service.Value)]
+	if !ok {
+		return ""
+	}
+
+	protocol := strings.ToLower(strings.TrimSpace(service.Protocol))
+	if protocol == "" || protocol == "all" {
+		return ""
+	}
+
+	if len(service.Ports) == 0 {
+		return protocol
+	}
+
+	port := strings.TrimSpace(service.Ports[0])
+	if port == "" {
+		return protocol
+	}
+	return fmt.Sprintf("%s dport %s", protocol, port)
 }
 
 func backupRuleset(dir string) error {

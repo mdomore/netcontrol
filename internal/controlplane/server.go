@@ -3,9 +3,12 @@ package controlplane
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"hash/fnv"
 	"io"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -244,8 +247,78 @@ func (s *Server) authenticateAgent(w http.ResponseWriter, r *http.Request) (*Tok
 }
 
 func (s *Server) buildPolicy(agentID string) shared.Policy {
+	serviceObjects := []shared.ServiceObject{
+		{
+			ID:       "svc_https",
+			Name:     "HTTPS",
+			Protocol: "tcp",
+			Ports:    []string{"443"},
+		},
+		{
+			ID:       "svc_ssh",
+			Name:     "SSH",
+			Protocol: "tcp",
+			Ports:    []string{fmt.Sprintf("%d", s.cfg.SSHPort)},
+		},
+	}
+
+	rules := []shared.Rule{
+		{
+			ID:       "rule-allow-egress-https",
+			Priority: 100,
+			Table:    "inet",
+			Chain:    "output",
+			Source: shared.ObjectRef{
+				Type:  "any",
+				Value: "",
+			},
+			Destination: shared.ObjectRef{
+				Type:  "any",
+				Value: "",
+			},
+			Service: shared.ObjectRef{
+				Type:  "object",
+				Value: "svc_https",
+			},
+			Action:      "accept",
+			Description: "Allow outbound HTTPS for control-plane communication",
+		},
+	}
+
+	for idx, cidr := range s.cfg.SSHAllowCIDRs {
+		cleanCIDR := strings.TrimSpace(cidr)
+		if cleanCIDR == "" {
+			continue
+		}
+
+		rules = append(rules, shared.Rule{
+			ID:       fmt.Sprintf("rule-allow-ssh-lan-%d", idx+1),
+			Priority: 10 + idx,
+			Table:    "inet",
+			Chain:    "input",
+			Source: shared.ObjectRef{
+				Type:  "network",
+				Value: cleanCIDR,
+			},
+			Destination: shared.ObjectRef{
+				Type:  "any",
+				Value: "",
+			},
+			Service: shared.ObjectRef{
+				Type:  "object",
+				Value: "svc_ssh",
+			},
+			Action:      "accept",
+			Description: "Allow SSH from LAN",
+		})
+	}
+
+	policyHash := fnv.New32a()
+	_, _ = policyHash.Write([]byte(fmt.Sprintf("ssh_port=%d;cidrs=%s;v=2", s.cfg.SSHPort, strings.Join(s.cfg.SSHAllowCIDRs, ","))))
+	policyID := fmt.Sprintf("poc-policy-%x", policyHash.Sum32())
+
 	return shared.Policy{
-		PolicyID:                  "poc-policy-1",
+		PolicyID:                  policyID,
 		Version:                   "1.0",
 		Timestamp:                 time.Now().UTC().Format(time.RFC3339),
 		OrganizationID:            s.cfg.OrganizationID,
@@ -260,45 +333,11 @@ func (s *Server) buildPolicy(agentID string) shared.Policy {
 		},
 		Objects: shared.Objects{
 			Network: []shared.NetworkObject{},
-			Service: []shared.ServiceObject{
-				{
-					ID:       "svc_https",
-					Name:     "HTTPS",
-					Protocol: "tcp",
-					Ports:    []string{"443"},
-				},
-				{
-					ID:       "svc_ssh",
-					Name:     "SSH",
-					Protocol: "tcp",
-					Ports:    []string{"22"},
-				},
-			},
-			FQDN: []shared.FQDNObject{},
+			Service: serviceObjects,
+			FQDN:    []shared.FQDNObject{},
 		},
-		Rules: []shared.Rule{
-			{
-				ID:       "rule-allow-egress-https",
-				Priority: 100,
-				Table:    "inet",
-				Chain:    "output",
-				Source: shared.ObjectRef{
-					Type:  "any",
-					Value: "",
-				},
-				Destination: shared.ObjectRef{
-					Type:  "any",
-					Value: "",
-				},
-				Service: shared.ObjectRef{
-					Type:  "object",
-					Value: "svc_https",
-				},
-				Action:      "accept",
-				Description: "Allow outbound HTTPS for control-plane communication",
-			},
-		},
-		Sets: []shared.SetDef{},
+		Rules: rules,
+		Sets:  []shared.SetDef{},
 	}
 }
 

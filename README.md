@@ -89,6 +89,22 @@ Notes:
 - Activation tokens are single-use by design.
 - Agent credentials are now persisted to `NETCONTROL_STATE_FILE`, so restarts should reuse saved tokens instead of re-registering.
 - `NFT_MODE` is supported as a legacy alias, but `NETCONTROL_NFT_MODE` takes precedence.
+- Control Plane policy now includes SSH allow rules for LAN CIDRs (configurable with env vars below).
+
+### SSH safety / LAN allow rules
+
+For POC, rules are generated in code at:
+- `internal/controlplane/server.go` (`buildPolicy`)
+
+Control Plane env vars:
+- `NETCONTROL_SSH_ALLOW_CIDRS` (default: `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`)
+- `NETCONTROL_SSH_PORT` (default: `22`)
+
+Example (your LAN only):
+
+```bash
+NETCONTROL_SSH_ALLOW_CIDRS=192.168.1.0/24 NETCONTROL_SSH_PORT=22 go run ./cmd/controlplane
+```
 
 ## Agent systemd service (optional)
 

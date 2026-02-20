@@ -15,6 +15,8 @@ type Config struct {
 	PollIntervalSec  int
 	AccessTokenTTL   time.Duration
 	RefreshTokenTTL  time.Duration
+	SSHAllowCIDRs    []string
+	SSHPort          int
 	Version          string
 }
 
@@ -26,6 +28,8 @@ func LoadConfig() Config {
 		PollIntervalSec:  envIntOrDefault("NETCONTROL_POLL_INTERVAL", 60),
 		AccessTokenTTL:   envDurationOrDefault("NETCONTROL_JWT_ACCESS_EXPIRY", time.Hour),
 		RefreshTokenTTL:  envDurationOrDefault("NETCONTROL_JWT_REFRESH_EXPIRY", 24*time.Hour),
+		SSHAllowCIDRs:    parseCSV(envOrDefault("NETCONTROL_SSH_ALLOW_CIDRS", "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16")),
+		SSHPort:          envIntOrDefault("NETCONTROL_SSH_PORT", 22),
 		Version:          envOrDefault("NETCONTROL_VERSION", "0.1.0-poc"),
 		ActivationTokens: parseActivationTokens(envOrDefault("NETCONTROL_ACTIVATION_TOKENS", "act_demo_token")),
 	}
@@ -33,11 +37,18 @@ func LoadConfig() Config {
 	if cfg.PollIntervalSec < 30 {
 		cfg.PollIntervalSec = 30
 	}
+	if cfg.SSHPort <= 0 || cfg.SSHPort > 65535 {
+		cfg.SSHPort = 22
+	}
 
 	return cfg
 }
 
 func parseActivationTokens(raw string) []string {
+	return parseCSV(raw)
+}
+
+func parseCSV(raw string) []string {
 	parts := strings.Split(raw, ",")
 	out := make([]string, 0, len(parts))
 	for _, p := range parts {
