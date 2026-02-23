@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useState,
   type Dispatch,
   type ReactNode,
@@ -31,6 +32,7 @@ interface LoginFormState {
 }
 
 type ActiveView = 'objects' | 'rules' | 'policy' | 'diagnostics' | 'audit'
+type ObjectsScope = 'network' | 'service'
 
 interface NetworkFormState {
   id: string | null
@@ -79,6 +81,13 @@ interface AuditEvent {
   code?: string
 }
 
+type ModalState =
+  | { kind: 'network-form'; mode: 'create' | 'edit' }
+  | { kind: 'service-form'; mode: 'create' | 'edit' }
+  | { kind: 'rule-form'; mode: 'create' | 'edit' }
+  | { kind: 'confirm-delete'; entity: 'network' | 'service' | 'rule'; id: string; label: string }
+  | null
+
 const storageKey = 'netcontrol-ui-session'
 const auditStorageKey = 'netcontrol-ui-audit-events'
 const defaultRuleFormState: RuleFormState = {
@@ -105,7 +114,10 @@ function App() {
   })
   const [isLoggingIn, setIsLoggingIn] = useState(false)
   const [loginError, setLoginError] = useState<string | null>(null)
+
   const [activeView, setActiveView] = useState<ActiveView>('objects')
+  const [objectsScope, setObjectsScope] = useState<ObjectsScope>('network')
+  const [modalState, setModalState] = useState<ModalState>(null)
 
   const [networkObjects, setNetworkObjects] = useState<NetworkObject[]>([])
   const [serviceObjects, setServiceObjects] = useState<ServiceObject[]>([])
@@ -115,10 +127,15 @@ function App() {
   const [isRefreshing, setIsRefreshing] = useState(false)
   const [readOnlyError, setReadOnlyError] = useState<string | null>(null)
   const [lastRefreshAt, setLastRefreshAt] = useState<string | null>(null)
+
   const [isMutating, setIsMutating] = useState(false)
   const [mutationError, setMutationError] = useState<UIErrorState | null>(null)
   const [mutationSuccess, setMutationSuccess] = useState<string | null>(null)
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>(() => readAuditEvents())
+
+  const [selectedNetworkID, setSelectedNetworkID] = useState<string | null>(null)
+  const [selectedServiceID, setSelectedServiceID] = useState<string | null>(null)
+  const [selectedRuleID, setSelectedRuleID] = useState<string | null>(null)
 
   const [networkForm, setNetworkForm] = useState<NetworkFormState>({
     id: null,
@@ -136,18 +153,31 @@ function App() {
   })
   const [ruleForm, setRuleForm] = useState<RuleFormState>(defaultRuleFormState)
 
-  function addAuditEvent(
-    event: Omit<AuditEvent, 'id' | 'timestamp'>,
-  ): void {
-    setAuditEvents((current) => [
-      {
-        id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
-        timestamp: new Date().toISOString(),
-        ...event,
-      },
-      ...current,
-    ].slice(0, 250))
-  }
+  const selectedNetwork = useMemo(
+    () => networkObjects.find((item) => item.id === selectedNetworkID) ?? null,
+    [networkObjects, selectedNetworkID],
+  )
+  const selectedService = useMemo(
+    () => serviceObjects.find((item) => item.id === selectedServiceID) ?? null,
+    [serviceObjects, selectedServiceID],
+  )
+  const selectedRule = useMemo(
+    () => rules.find((item) => item.id === selectedRuleID) ?? null,
+    [rules, selectedRuleID],
+  )
+
+  const addAuditEvent = useCallback((event: Omit<AuditEvent, 'id' | 'timestamp'>): void => {
+    setAuditEvents((current) =>
+      [
+        {
+          id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
+          timestamp: new Date().toISOString(),
+          ...event,
+        },
+        ...current,
+      ].slice(0, 250),
+    )
+  }, [])
 
   async function handleLogin(): Promise<void> {
     setLoginError(null)
@@ -221,7 +251,12 @@ function App() {
     setRules([])
     setDiagnostics(null)
     setDryRun(null)
+    setSelectedNetworkID(null)
+    setSelectedServiceID(null)
+    setSelectedRuleID(null)
+    setModalState(null)
     setActiveView('objects')
+    setObjectsScope('network')
     addAuditEvent({
       category: 'auth',
       action: 'logout',
@@ -307,7 +342,7 @@ function App() {
     } finally {
       setIsRefreshing(false)
     }
-  }, [session])
+  }, [session, addAuditEvent])
 
   useEffect(() => {
     if (session !== null) {
@@ -319,9 +354,27 @@ function App() {
     writeAuditEvents(auditEvents)
   }, [auditEvents])
 
-  async function submitNetworkObject(): Promise<void> {
+  useEffect(() => {
+    if (selectedNetworkID !== null && !networkObjects.some((item) => item.id === selectedNetworkID)) {
+      setSelectedNetworkID(null)
+    }
+  }, [networkObjects, selectedNetworkID])
+
+  useEffect(() => {
+    if (selectedServiceID !== null && !serviceObjects.some((item) => item.id === selectedServiceID)) {
+      setSelectedServiceID(null)
+    }
+  }, [serviceObjects, selectedServiceID])
+
+  useEffect(() => {
+    if (selectedRuleID !== null && !rules.some((item) => item.id === selectedRuleID)) {
+      setSelectedRuleID(null)
+    }
+  }, [rules, selectedRuleID])
+
+  async function submitNetworkObject(): Promise<boolean> {
     if (session === null) {
-      return
+      return false
     }
     const values = parseListInput(networkForm.valuesText)
     if (networkForm.name.trim() === '' || values.length === 0) {
@@ -330,7 +383,7 @@ function App() {
         message: 'Network object requires name and at least one value.',
       })
       setMutationSuccess(null)
-      return
+      return false
     }
 
     const payload = {
@@ -350,23 +403,13 @@ function App() {
         ? `/api/organizations/${encodeURIComponent(session.organizationId)}/objects/network`
         : `/api/organizations/${encodeURIComponent(session.organizationId)}/objects/network/${encodeURIComponent(networkForm.id)}`
     try {
-      if (networkForm.id === null) {
-        await apiRequest({
-          session,
-          method: 'POST',
-          path,
-          body: payload,
-        })
-        setMutationSuccess('Network object created.')
-      } else {
-        await apiRequest({
-          session,
-          method: 'PUT',
-          path,
-          body: payload,
-        })
-        setMutationSuccess('Network object updated.')
-      }
+      await apiRequest({
+        session,
+        method,
+        path,
+        body: payload,
+      })
+      setMutationSuccess(networkForm.id === null ? 'Network object created.' : 'Network object updated.')
       addAuditEvent({
         category: 'write',
         action: networkForm.id === null ? 'create_network_object' : 'update_network_object',
@@ -375,6 +418,7 @@ function App() {
       })
       resetNetworkForm()
       await refreshReadOnlyData()
+      return true
     } catch (error) {
       const uiError = toUIErrorState(error)
       setMutationError(uiError)
@@ -385,18 +429,17 @@ function App() {
         code: uiError.code,
         message: `${method} ${path}: ${uiError.message}`,
       })
+      return false
     } finally {
       setIsMutating(false)
     }
   }
 
-  async function deleteNetworkObject(id: string): Promise<void> {
+  async function deleteNetworkObject(id: string): Promise<boolean> {
     if (session === null) {
-      return
+      return false
     }
-    if (!window.confirm('Delete this network object?')) {
-      return
-    }
+
     setIsMutating(true)
     setMutationError(null)
     setMutationSuccess(null)
@@ -407,9 +450,6 @@ function App() {
         method: 'DELETE',
         path,
       })
-      if (networkForm.id === id) {
-        resetNetworkForm()
-      }
       setMutationSuccess('Network object deleted.')
       addAuditEvent({
         category: 'write',
@@ -418,6 +458,7 @@ function App() {
         message: `DELETE ${path}`,
       })
       await refreshReadOnlyData()
+      return true
     } catch (error) {
       const uiError = toUIErrorState(error)
       setMutationError(uiError)
@@ -428,14 +469,15 @@ function App() {
         code: uiError.code,
         message: `DELETE ${path}: ${uiError.message}`,
       })
+      return false
     } finally {
       setIsMutating(false)
     }
   }
 
-  async function submitServiceObject(): Promise<void> {
+  async function submitServiceObject(): Promise<boolean> {
     if (session === null) {
-      return
+      return false
     }
     const ports = parseListInput(serviceForm.portsText)
     if (serviceForm.name.trim() === '' || ports.length === 0) {
@@ -444,7 +486,7 @@ function App() {
         message: 'Service object requires name and at least one port.',
       })
       setMutationSuccess(null)
-      return
+      return false
     }
 
     const payload = {
@@ -464,23 +506,13 @@ function App() {
         ? `/api/organizations/${encodeURIComponent(session.organizationId)}/objects/service`
         : `/api/organizations/${encodeURIComponent(session.organizationId)}/objects/service/${encodeURIComponent(serviceForm.id)}`
     try {
-      if (serviceForm.id === null) {
-        await apiRequest({
-          session,
-          method: 'POST',
-          path,
-          body: payload,
-        })
-        setMutationSuccess('Service object created.')
-      } else {
-        await apiRequest({
-          session,
-          method: 'PUT',
-          path,
-          body: payload,
-        })
-        setMutationSuccess('Service object updated.')
-      }
+      await apiRequest({
+        session,
+        method,
+        path,
+        body: payload,
+      })
+      setMutationSuccess(serviceForm.id === null ? 'Service object created.' : 'Service object updated.')
       addAuditEvent({
         category: 'write',
         action: serviceForm.id === null ? 'create_service_object' : 'update_service_object',
@@ -489,6 +521,7 @@ function App() {
       })
       resetServiceForm()
       await refreshReadOnlyData()
+      return true
     } catch (error) {
       const uiError = toUIErrorState(error)
       setMutationError(uiError)
@@ -499,18 +532,17 @@ function App() {
         code: uiError.code,
         message: `${method} ${path}: ${uiError.message}`,
       })
+      return false
     } finally {
       setIsMutating(false)
     }
   }
 
-  async function deleteServiceObject(id: string): Promise<void> {
+  async function deleteServiceObject(id: string): Promise<boolean> {
     if (session === null) {
-      return
+      return false
     }
-    if (!window.confirm('Delete this service object?')) {
-      return
-    }
+
     setIsMutating(true)
     setMutationError(null)
     setMutationSuccess(null)
@@ -521,9 +553,6 @@ function App() {
         method: 'DELETE',
         path,
       })
-      if (serviceForm.id === id) {
-        resetServiceForm()
-      }
       setMutationSuccess('Service object deleted.')
       addAuditEvent({
         category: 'write',
@@ -532,6 +561,7 @@ function App() {
         message: `DELETE ${path}`,
       })
       await refreshReadOnlyData()
+      return true
     } catch (error) {
       const uiError = toUIErrorState(error)
       setMutationError(uiError)
@@ -542,14 +572,15 @@ function App() {
         code: uiError.code,
         message: `DELETE ${path}: ${uiError.message}`,
       })
+      return false
     } finally {
       setIsMutating(false)
     }
   }
 
-  async function submitRule(): Promise<void> {
+  async function submitRule(): Promise<boolean> {
     if (session === null) {
-      return
+      return false
     }
 
     const priorityValue = Number.parseInt(ruleForm.priority, 10)
@@ -559,7 +590,7 @@ function App() {
         message: 'Rule priority must be a valid integer.',
       })
       setMutationSuccess(null)
-      return
+      return false
     }
 
     const payload = {
@@ -592,23 +623,13 @@ function App() {
         ? `/api/organizations/${encodeURIComponent(session.organizationId)}/rules`
         : `/api/organizations/${encodeURIComponent(session.organizationId)}/rules/${encodeURIComponent(ruleForm.id)}`
     try {
-      if (ruleForm.id === null) {
-        await apiRequest({
-          session,
-          method: 'POST',
-          path,
-          body: payload,
-        })
-        setMutationSuccess('Rule created.')
-      } else {
-        await apiRequest({
-          session,
-          method: 'PUT',
-          path,
-          body: payload,
-        })
-        setMutationSuccess('Rule updated.')
-      }
+      await apiRequest({
+        session,
+        method,
+        path,
+        body: payload,
+      })
+      setMutationSuccess(ruleForm.id === null ? 'Rule created.' : 'Rule updated.')
       addAuditEvent({
         category: 'write',
         action: ruleForm.id === null ? 'create_rule' : 'update_rule',
@@ -617,6 +638,7 @@ function App() {
       })
       resetRuleForm()
       await refreshReadOnlyData()
+      return true
     } catch (error) {
       const uiError = toUIErrorState(error)
       setMutationError(uiError)
@@ -627,18 +649,17 @@ function App() {
         code: uiError.code,
         message: `${method} ${path}: ${uiError.message}`,
       })
+      return false
     } finally {
       setIsMutating(false)
     }
   }
 
-  async function deleteRule(id: string): Promise<void> {
+  async function deleteRule(id: string): Promise<boolean> {
     if (session === null) {
-      return
+      return false
     }
-    if (!window.confirm('Delete this rule?')) {
-      return
-    }
+
     setIsMutating(true)
     setMutationError(null)
     setMutationSuccess(null)
@@ -649,9 +670,6 @@ function App() {
         method: 'DELETE',
         path,
       })
-      if (ruleForm.id === id) {
-        resetRuleForm()
-      }
       setMutationSuccess('Rule deleted.')
       addAuditEvent({
         category: 'write',
@@ -660,6 +678,7 @@ function App() {
         message: `DELETE ${path}`,
       })
       await refreshReadOnlyData()
+      return true
     } catch (error) {
       const uiError = toUIErrorState(error)
       setMutationError(uiError)
@@ -670,6 +689,7 @@ function App() {
         code: uiError.code,
         message: `DELETE ${path}: ${uiError.message}`,
       })
+      return false
     } finally {
       setIsMutating(false)
     }
@@ -683,6 +703,7 @@ function App() {
       valuesText: item.values.join('\n'),
       description: item.description ?? '',
     })
+    setSelectedNetworkID(item.id)
     setMutationError(null)
     setMutationSuccess(null)
   }
@@ -695,6 +716,7 @@ function App() {
       portsText: item.ports.join('\n'),
       description: item.description ?? '',
     })
+    setSelectedServiceID(item.id)
     setMutationError(null)
     setMutationSuccess(null)
   }
@@ -714,6 +736,7 @@ function App() {
       action: item.action,
       description: item.description ?? '',
     })
+    setSelectedRuleID(item.id)
     setMutationError(null)
     setMutationSuccess(null)
   }
@@ -742,173 +765,412 @@ function App() {
     setRuleForm(defaultRuleFormState)
   }
 
-  if (session === null) {
-    return (
-      <main className="app">
-        <header className="hero">
-          <h1>NetControl UI Login</h1>
-          <p>
-            Enter a management token to connect this UI to the control plane API.
-          </p>
-        </header>
+  function closeModal(): void {
+    setModalState(null)
+  }
 
-        <section className="panel form-panel">
-          <label>
-            API base URL
-            <input
-              value={loginForm.apiBaseUrl}
-              onChange={(event) =>
-                setLoginForm((current) => ({
-                  ...current,
-                  apiBaseUrl: event.target.value,
-                }))
-              }
-              placeholder="http://127.0.0.1:8080"
-            />
-          </label>
+  function openCreateModal(): void {
+    setMutationError(null)
+    setMutationSuccess(null)
+    if (activeView === 'objects') {
+      if (objectsScope === 'network') {
+        resetNetworkForm()
+        setModalState({ kind: 'network-form', mode: 'create' })
+      } else {
+        resetServiceForm()
+        setModalState({ kind: 'service-form', mode: 'create' })
+      }
+      return
+    }
+    if (activeView === 'rules') {
+      resetRuleForm()
+      setModalState({ kind: 'rule-form', mode: 'create' })
+    }
+  }
 
-          <label>
-            Organization ID
-            <input
-              value={loginForm.organizationId}
-              onChange={(event) =>
-                setLoginForm((current) => ({
-                  ...current,
-                  organizationId: event.target.value,
-                }))
-              }
-              placeholder="00000000-0000-0000-0000-000000000001"
-            />
-          </label>
+  function openEditModal(): void {
+    setMutationError(null)
+    setMutationSuccess(null)
+    if (activeView === 'objects') {
+      if (objectsScope === 'network') {
+        if (selectedNetwork === null) {
+          setMutationError({
+            code: 'VALIDATION_ERROR',
+            message: 'Select a network object first.',
+          })
+          return
+        }
+        startEditNetworkObject(selectedNetwork)
+        setModalState({ kind: 'network-form', mode: 'edit' })
+      } else {
+        if (selectedService === null) {
+          setMutationError({
+            code: 'VALIDATION_ERROR',
+            message: 'Select a service object first.',
+          })
+          return
+        }
+        startEditServiceObject(selectedService)
+        setModalState({ kind: 'service-form', mode: 'edit' })
+      }
+      return
+    }
+    if (activeView === 'rules') {
+      if (selectedRule === null) {
+        setMutationError({
+          code: 'VALIDATION_ERROR',
+          message: 'Select a rule first.',
+        })
+        return
+      }
+      startEditRule(selectedRule)
+      setModalState({ kind: 'rule-form', mode: 'edit' })
+    }
+  }
 
-          <label>
-            Management API token
-            <input
-              type="password"
-              value={loginForm.token}
-              onChange={(event) =>
-                setLoginForm((current) => ({
-                  ...current,
-                  token: event.target.value,
-                }))
-              }
-              placeholder="netcontrol-dev-token"
-            />
-          </label>
+  function openDeleteModal(): void {
+    setMutationError(null)
+    setMutationSuccess(null)
+    if (activeView === 'objects') {
+      if (objectsScope === 'network') {
+        if (selectedNetwork === null) {
+          setMutationError({
+            code: 'VALIDATION_ERROR',
+            message: 'Select a network object first.',
+          })
+          return
+        }
+        setModalState({
+          kind: 'confirm-delete',
+          entity: 'network',
+          id: selectedNetwork.id,
+          label: selectedNetwork.name,
+        })
+      } else {
+        if (selectedService === null) {
+          setMutationError({
+            code: 'VALIDATION_ERROR',
+            message: 'Select a service object first.',
+          })
+          return
+        }
+        setModalState({
+          kind: 'confirm-delete',
+          entity: 'service',
+          id: selectedService.id,
+          label: selectedService.name,
+        })
+      }
+      return
+    }
+    if (activeView === 'rules') {
+      if (selectedRule === null) {
+        setMutationError({
+          code: 'VALIDATION_ERROR',
+          message: 'Select a rule first.',
+        })
+        return
+      }
+      const ruleLabel = selectedRule.description?.trim() ?? ''
+      setModalState({
+        kind: 'confirm-delete',
+        entity: 'rule',
+        id: selectedRule.id,
+        label: ruleLabel !== '' ? ruleLabel : selectedRule.id,
+      })
+    }
+  }
 
-          {loginError !== null && <p className="error-text">{loginError}</p>}
+  async function handleModalSave(): Promise<void> {
+    if (modalState === null) {
+      return
+    }
+    let ok = false
+    if (modalState.kind === 'network-form') {
+      ok = await submitNetworkObject()
+    } else if (modalState.kind === 'service-form') {
+      ok = await submitServiceObject()
+    } else if (modalState.kind === 'rule-form') {
+      ok = await submitRule()
+    }
+    if (ok) {
+      closeModal()
+    }
+  }
 
-          <button type="button" disabled={isLoggingIn} onClick={() => void handleLogin()}>
-            {isLoggingIn ? 'Connecting...' : 'Connect'}
+  async function handleModalDelete(): Promise<void> {
+    if (modalState === null || modalState.kind !== 'confirm-delete') {
+      return
+    }
+    let ok = false
+    if (modalState.entity === 'network') {
+      ok = await deleteNetworkObject(modalState.id)
+    } else if (modalState.entity === 'service') {
+      ok = await deleteServiceObject(modalState.id)
+    } else {
+      ok = await deleteRule(modalState.id)
+    }
+    if (ok) {
+      closeModal()
+    }
+  }
+
+  function renderViewActions(): ReactNode {
+    if (activeView === 'objects' || activeView === 'rules') {
+      return (
+        <>
+          <button type="button" onClick={openCreateModal}>
+            Create
           </button>
-        </section>
-      </main>
+          <button type="button" onClick={openEditModal}>
+            Edit selected
+          </button>
+          <button type="button" onClick={openDeleteModal}>
+            Delete selected
+          </button>
+        </>
+      )
+    }
+    if (activeView === 'audit') {
+      return (
+        <button type="button" onClick={() => setAuditEvents([])}>
+          Clear events
+        </button>
+      )
+    }
+    return (
+      <button type="button" disabled={isRefreshing} onClick={() => void refreshReadOnlyData()}>
+        {isRefreshing ? 'Refreshing...' : 'Refresh view'}
+      </button>
     )
   }
 
-  return (
-    <main className="app">
-      <header className="hero">
-        <h1>NetControl UI</h1>
-        <p>
-          Connected to management API. Read-only operational views are available.
-        </p>
-      </header>
+  function renderObjectsContent(): ReactNode {
+    if (objectsScope === 'network') {
+      return (
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Type</th>
+              <th>Values</th>
+              <th>Description</th>
+            </tr>
+          </thead>
+          <tbody>
+            {networkObjects.map((item) => (
+              <tr
+                key={item.id}
+                className={selectedNetworkID === item.id ? 'row-selected' : ''}
+                onClick={() => setSelectedNetworkID(item.id)}
+              >
+                <td>{item.name}</td>
+                <td>{item.type}</td>
+                <td>{item.values.join(', ')}</td>
+                <td>{item.description ?? ''}</td>
+              </tr>
+            ))}
+            {networkObjects.length === 0 && (
+              <tr>
+                <td colSpan={4} className="empty-cell">
+                  No network objects found.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      )
+    }
+    return (
+      <table className="data-table">
+        <thead>
+          <tr>
+            <th>Name</th>
+            <th>Protocol</th>
+            <th>Ports</th>
+            <th>Description</th>
+          </tr>
+        </thead>
+        <tbody>
+          {serviceObjects.map((item) => (
+            <tr
+              key={item.id}
+              className={selectedServiceID === item.id ? 'row-selected' : ''}
+              onClick={() => setSelectedServiceID(item.id)}
+            >
+              <td>{item.name}</td>
+              <td>{item.protocol}</td>
+              <td>{item.ports.join(', ')}</td>
+              <td>{item.description ?? ''}</td>
+            </tr>
+          ))}
+          {serviceObjects.length === 0 && (
+            <tr>
+              <td colSpan={4} className="empty-cell">
+                No service objects found.
+              </td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+    )
+  }
 
-      <section className="panel">
-        <h2>Session</h2>
-        <ul>
-          <li>
-            <strong>API base URL:</strong> <code>{session.apiBaseUrl}</code>
-          </li>
-          <li>
-            <strong>Organization ID:</strong> <code>{session.organizationId}</code>
-          </li>
-          <li>
-            <strong>Token:</strong> connected
-          </li>
-        </ul>
-        <div className="action-row">
-          <button type="button" disabled={isRefreshing} onClick={() => void refreshReadOnlyData()}>
-            {isRefreshing ? 'Refreshing...' : 'Refresh read-only data'}
-          </button>
-          <button type="button" onClick={handleLogout}>
-            Logout
-          </button>
-        </div>
-        {lastRefreshAt !== null && (
+  function renderMainContent(): ReactNode {
+    if (activeView === 'objects') {
+      return (
+        <section className="content-panel">
+          <div className="inline-tabs">
+            <button
+              type="button"
+              className={objectsScope === 'network' ? 'inline-tab active' : 'inline-tab'}
+              onClick={() => setObjectsScope('network')}
+            >
+              Network objects ({networkObjects.length})
+            </button>
+            <button
+              type="button"
+              className={objectsScope === 'service' ? 'inline-tab active' : 'inline-tab'}
+              onClick={() => setObjectsScope('service')}
+            >
+              Service objects ({serviceObjects.length})
+            </button>
+          </div>
+          {renderObjectsContent()}
+        </section>
+      )
+    }
+    if (activeView === 'rules') {
+      return (
+        <section className="content-panel">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Priority</th>
+                <th>Chain</th>
+                <th>Source</th>
+                <th>Destination</th>
+                <th>Service</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rules.map((item) => (
+                <tr
+                  key={item.id}
+                  className={selectedRuleID === item.id ? 'row-selected' : ''}
+                  onClick={() => setSelectedRuleID(item.id)}
+                >
+                  <td>{item.priority}</td>
+                  <td>{item.chain}</td>
+                  <td>{formatObjectRef(item.source)}</td>
+                  <td>{formatObjectRef(item.destination)}</td>
+                  <td>{formatObjectRef(item.service)}</td>
+                  <td>{item.action}</td>
+                </tr>
+              ))}
+              {rules.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="empty-cell">
+                    No rules found.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </section>
+      )
+    }
+    if (activeView === 'policy') {
+      return (
+        <section className="content-panel">
           <p className="meta-text">
-            Last refresh: <code>{lastRefreshAt}</code>
+            Showing generated policy from dry-run endpoint.
           </p>
-        )}
+          {dryRun?.policy !== undefined ? (
+            <pre className="json-block">{JSON.stringify(dryRun.policy, null, 2)}</pre>
+          ) : (
+            <p className="meta-text">No policy payload available.</p>
+          )}
+        </section>
+      )
+    }
+    if (activeView === 'diagnostics') {
+      return (
+        <section className="content-panel">
+          {diagnostics !== null ? (
+            <>
+              <p className="meta-text">
+                Validation: <strong>{diagnostics.validation.valid ? 'valid' : 'invalid'}</strong>
+              </p>
+              <pre className="json-block">{JSON.stringify(diagnostics, null, 2)}</pre>
+            </>
+          ) : (
+            <p className="meta-text">Diagnostics not loaded yet.</p>
+          )}
+        </section>
+      )
+    }
+    return (
+      <section className="content-panel">
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th>Timestamp</th>
+              <th>Category</th>
+              <th>Action</th>
+              <th>Status</th>
+              <th>Message</th>
+            </tr>
+          </thead>
+          <tbody>
+            {auditEvents.map((event) => (
+              <tr key={event.id}>
+                <td>{event.timestamp}</td>
+                <td>{event.category}</td>
+                <td>{event.action}</td>
+                <td>{event.status}</td>
+                <td>
+                  {event.code !== undefined ? `${event.code}: ` : ''}
+                  {event.message}
+                </td>
+              </tr>
+            ))}
+            {auditEvents.length === 0 && (
+              <tr>
+                <td colSpan={5} className="empty-cell">
+                  No events recorded yet.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
       </section>
+    )
+  }
 
-      {readOnlyError !== null && (
-        <section className="panel error-panel">
-          <h2>Read-only data load error</h2>
-          <p className="error-text">{readOnlyError}</p>
-        </section>
-      )}
+  function renderModal(): ReactNode {
+    if (modalState === null) {
+      return null
+    }
 
-      {mutationError !== null && (
-        <section className="panel error-panel">
-          <h2>Write operation failed</h2>
-          <p className="error-text">
-            {mutationError.code}: {mutationError.message}
-          </p>
-          {renderErrorDetails(mutationError)}
-        </section>
-      )}
-
-      {mutationSuccess !== null && (
-        <section className="panel success-panel">
-          <h2>Write operation completed</h2>
-          <p className="success-text">{mutationSuccess}</p>
-        </section>
-      )}
-
-      <nav className="tab-nav">
-        <button
-          type="button"
-          className={activeView === 'objects' ? 'tab active' : 'tab'}
-          onClick={() => setActiveView('objects')}
+    if (modalState.kind === 'network-form') {
+      return (
+        <ModalShell
+          title={modalState.mode === 'create' ? 'Create network object' : 'Edit network object'}
+          onClose={closeModal}
+          footer={
+            <>
+              <button type="button" onClick={closeModal}>
+                Cancel
+              </button>
+              <button type="button" disabled={isMutating} onClick={() => void handleModalSave()}>
+                {isMutating ? 'Saving...' : 'Save'}
+              </button>
+            </>
+          }
         >
-          Objects
-        </button>
-        <button
-          type="button"
-          className={activeView === 'rules' ? 'tab active' : 'tab'}
-          onClick={() => setActiveView('rules')}
-        >
-          Rules
-        </button>
-        <button
-          type="button"
-          className={activeView === 'policy' ? 'tab active' : 'tab'}
-          onClick={() => setActiveView('policy')}
-        >
-          Generated policy
-        </button>
-        <button
-          type="button"
-          className={activeView === 'diagnostics' ? 'tab active' : 'tab'}
-          onClick={() => setActiveView('diagnostics')}
-        >
-          Diagnostics
-        </button>
-        <button
-          type="button"
-          className={activeView === 'audit' ? 'tab active' : 'tab'}
-          onClick={() => setActiveView('audit')}
-        >
-          Audit/events
-        </button>
-      </nav>
-
-      {activeView === 'objects' && (
-        <section className="panel">
-          <h2>{networkForm.id === null ? 'Create network object' : 'Edit network object'}</h2>
-          <div className="crud-form-grid">
+          <div className="modal-form-grid">
             <label>
               Name
               <input
@@ -963,57 +1225,27 @@ function App() {
               />
             </label>
           </div>
-          <div className="action-row">
-            <button type="button" disabled={isMutating} onClick={() => void submitNetworkObject()}>
-              {isMutating ? 'Saving...' : networkForm.id === null ? 'Create network object' : 'Update network object'}
-            </button>
-            {networkForm.id !== null && (
-              <button type="button" onClick={resetNetworkForm}>
-                Cancel edit
+        </ModalShell>
+      )
+    }
+
+    if (modalState.kind === 'service-form') {
+      return (
+        <ModalShell
+          title={modalState.mode === 'create' ? 'Create service object' : 'Edit service object'}
+          onClose={closeModal}
+          footer={
+            <>
+              <button type="button" onClick={closeModal}>
+                Cancel
               </button>
-            )}
-          </div>
-
-          <h2>Network objects ({networkObjects.length})</h2>
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Name</th>
-                <th>Type</th>
-                <th>Values</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {networkObjects.map((item) => (
-                <tr key={item.id}>
-                  <td>{item.name}</td>
-                  <td>{item.type}</td>
-                  <td>{item.values.join(', ')}</td>
-                  <td>
-                    <div className="action-row compact">
-                      <button type="button" onClick={() => startEditNetworkObject(item)}>
-                        Edit
-                      </button>
-                      <button type="button" onClick={() => void deleteNetworkObject(item.id)}>
-                        Delete
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-              {networkObjects.length === 0 && (
-                <tr>
-                  <td colSpan={4} className="empty-cell">
-                    No network objects found.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-
-          <h2>{serviceForm.id === null ? 'Create service object' : 'Edit service object'}</h2>
-          <div className="crud-form-grid">
+              <button type="button" disabled={isMutating} onClick={() => void handleModalSave()}>
+                {isMutating ? 'Saving...' : 'Save'}
+              </button>
+            </>
+          }
+        >
+          <div className="modal-form-grid">
             <label>
               Name
               <input
@@ -1069,61 +1301,27 @@ function App() {
               />
             </label>
           </div>
-          <div className="action-row">
-            <button type="button" disabled={isMutating} onClick={() => void submitServiceObject()}>
-              {isMutating ? 'Saving...' : serviceForm.id === null ? 'Create service object' : 'Update service object'}
-            </button>
-            {serviceForm.id !== null && (
-              <button type="button" onClick={resetServiceForm}>
-                Cancel edit
+        </ModalShell>
+      )
+    }
+
+    if (modalState.kind === 'rule-form') {
+      return (
+        <ModalShell
+          title={modalState.mode === 'create' ? 'Create rule' : 'Edit rule'}
+          onClose={closeModal}
+          footer={
+            <>
+              <button type="button" onClick={closeModal}>
+                Cancel
               </button>
-            )}
-          </div>
-
-          <h2>Service objects ({serviceObjects.length})</h2>
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Name</th>
-                <th>Protocol</th>
-                <th>Ports</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {serviceObjects.map((item) => (
-                <tr key={item.id}>
-                  <td>{item.name}</td>
-                  <td>{item.protocol}</td>
-                  <td>{item.ports.join(', ')}</td>
-                  <td>
-                    <div className="action-row compact">
-                      <button type="button" onClick={() => startEditServiceObject(item)}>
-                        Edit
-                      </button>
-                      <button type="button" onClick={() => void deleteServiceObject(item.id)}>
-                        Delete
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-              {serviceObjects.length === 0 && (
-                <tr>
-                  <td colSpan={4} className="empty-cell">
-                    No service objects found.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </section>
-      )}
-
-      {activeView === 'rules' && (
-        <section className="panel">
-          <h2>{ruleForm.id === null ? 'Create rule' : 'Edit rule'}</h2>
-          <div className="crud-form-grid">
+              <button type="button" disabled={isMutating} onClick={() => void handleModalSave()}>
+                {isMutating ? 'Saving...' : 'Save'}
+              </button>
+            </>
+          }
+        >
+          <div className="modal-form-grid">
             <label>
               Priority
               <input
@@ -1257,139 +1455,258 @@ function App() {
               />
             </label>
           </div>
-          <div className="action-row">
-            <button type="button" disabled={isMutating} onClick={() => void submitRule()}>
-              {isMutating ? 'Saving...' : ruleForm.id === null ? 'Create rule' : 'Update rule'}
+        </ModalShell>
+      )
+    }
+
+    return (
+      <ModalShell
+        title="Confirm deletion"
+        onClose={closeModal}
+        footer={
+          <>
+            <button type="button" onClick={closeModal}>
+              Cancel
             </button>
-            {ruleForm.id !== null && (
-              <button type="button" onClick={resetRuleForm}>
-                Cancel edit
-              </button>
-            )}
+            <button type="button" className="danger-button" disabled={isMutating} onClick={() => void handleModalDelete()}>
+              {isMutating ? 'Deleting...' : 'Delete'}
+            </button>
+          </>
+        }
+      >
+        <p>
+          Delete {modalState.entity} <strong>{modalState.label}</strong> ?
+        </p>
+      </ModalShell>
+    )
+  }
+
+  if (session === null) {
+    return (
+      <main className="login-shell">
+        <section className="login-card">
+          <h1>NetControl UI Login</h1>
+          <p>Enter a management token to connect this UI to the control plane API.</p>
+
+          <div className="form-panel">
+            <label>
+              API base URL
+              <input
+                value={loginForm.apiBaseUrl}
+                onChange={(event) =>
+                  setLoginForm((current) => ({
+                    ...current,
+                    apiBaseUrl: event.target.value,
+                  }))
+                }
+                placeholder="http://127.0.0.1:8080"
+              />
+            </label>
+
+            <label>
+              Organization ID
+              <input
+                value={loginForm.organizationId}
+                onChange={(event) =>
+                  setLoginForm((current) => ({
+                    ...current,
+                    organizationId: event.target.value,
+                  }))
+                }
+                placeholder="00000000-0000-0000-0000-000000000001"
+              />
+            </label>
+
+            <label>
+              Management API token
+              <input
+                type="password"
+                value={loginForm.token}
+                onChange={(event) =>
+                  setLoginForm((current) => ({
+                    ...current,
+                    token: event.target.value,
+                  }))
+                }
+                placeholder="netcontrol-dev-token"
+              />
+            </label>
           </div>
 
-          <h2>Rules ({rules.length})</h2>
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Priority</th>
-                <th>Chain</th>
-                <th>Source</th>
-                <th>Destination</th>
-                <th>Service</th>
-                <th>Action</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rules.map((rule) => (
-                <tr key={rule.id}>
-                  <td>{rule.priority}</td>
-                  <td>{rule.chain}</td>
-                  <td>{formatObjectRef(rule.source)}</td>
-                  <td>{formatObjectRef(rule.destination)}</td>
-                  <td>{formatObjectRef(rule.service)}</td>
-                  <td>{rule.action}</td>
-                  <td>
-                    <div className="action-row compact">
-                      <button type="button" onClick={() => startEditRule(rule)}>
-                        Edit
-                      </button>
-                      <button type="button" onClick={() => void deleteRule(rule.id)}>
-                        Delete
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-              {rules.length === 0 && (
-                <tr>
-                  <td colSpan={7} className="empty-cell">
-                    No rules found.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </section>
-      )}
+          {loginError !== null && <p className="error-text">{loginError}</p>}
 
-      {activeView === 'policy' && (
-        <section className="panel">
-          <h2>Generated policy (dry-run)</h2>
-          {dryRun?.policy !== undefined ? (
-            <pre className="json-block">{JSON.stringify(dryRun.policy, null, 2)}</pre>
-          ) : (
-            <p className="meta-text">No policy payload available.</p>
+          <button type="button" disabled={isLoggingIn} onClick={() => void handleLogin()}>
+            {isLoggingIn ? 'Connecting...' : 'Connect'}
+          </button>
+        </section>
+      </main>
+    )
+  }
+
+  return (
+    <main className="workspace-shell">
+      <header className="top-menu">
+        <div className="brand-block">
+          <h1>NetControl</h1>
+          <p>Management workspace</p>
+        </div>
+        <div className="session-strip">
+          <span>
+            API: <code>{session.apiBaseUrl}</code>
+          </span>
+          <span>
+            Org: <code>{session.organizationId}</code>
+          </span>
+          <span>Token: connected</span>
+          {lastRefreshAt !== null && (
+            <span>
+              Last refresh: <code>{lastRefreshAt}</code>
+            </span>
           )}
-        </section>
-      )}
+        </div>
+        <div className="top-actions">
+          <button type="button" disabled={isRefreshing} onClick={() => void refreshReadOnlyData()}>
+            {isRefreshing ? 'Refreshing...' : 'Refresh all'}
+          </button>
+          <button type="button" onClick={handleLogout}>
+            Logout
+          </button>
+        </div>
+      </header>
 
-      {activeView === 'diagnostics' && (
-        <section className="panel">
-          <h2>Policy diagnostics</h2>
-          {diagnostics !== null ? (
-            <>
-              <p className="meta-text">
-                Validation: <strong>{diagnostics.validation.valid ? 'valid' : 'invalid'}</strong>
+      <div className="workspace-body">
+        <aside className="left-menu">
+          <button
+            type="button"
+            className={activeView === 'objects' ? 'menu-item active' : 'menu-item'}
+            onClick={() => setActiveView('objects')}
+          >
+            Objects
+          </button>
+          <button
+            type="button"
+            className={activeView === 'rules' ? 'menu-item active' : 'menu-item'}
+            onClick={() => setActiveView('rules')}
+          >
+            Rules
+          </button>
+          <button
+            type="button"
+            className={activeView === 'policy' ? 'menu-item active' : 'menu-item'}
+            onClick={() => setActiveView('policy')}
+          >
+            Policy
+          </button>
+          <button
+            type="button"
+            className={activeView === 'diagnostics' ? 'menu-item active' : 'menu-item'}
+            onClick={() => setActiveView('diagnostics')}
+          >
+            Diagnostics
+          </button>
+          <button
+            type="button"
+            className={activeView === 'audit' ? 'menu-item active' : 'menu-item'}
+            onClick={() => setActiveView('audit')}
+          >
+            Audit / Events
+          </button>
+        </aside>
+
+        <section className="main-window">
+          <div className="main-header">
+            <div>
+              <h2>{viewTitle(activeView)}</h2>
+              <p>{viewSubtitle(activeView, objectsScope)}</p>
+            </div>
+            <div className="main-toolbar">{renderViewActions()}</div>
+          </div>
+
+          {readOnlyError !== null && (
+            <section className="notice error-panel">
+              <p className="error-text">{readOnlyError}</p>
+            </section>
+          )}
+
+          {mutationError !== null && (
+            <section className="notice error-panel">
+              <p className="error-text">
+                {mutationError.code}: {mutationError.message}
               </p>
-              <pre className="json-block">{JSON.stringify(diagnostics, null, 2)}</pre>
-            </>
-          ) : (
-            <p className="meta-text">Diagnostics not loaded yet.</p>
+              {renderErrorDetails(mutationError)}
+            </section>
           )}
-        </section>
-      )}
 
-      {activeView === 'audit' && (
-        <section className="panel">
-          <h2>Audit/events</h2>
-          <div className="action-row">
-            <button type="button" onClick={() => setAuditEvents([])}>
-              Clear events
-            </button>
-          </div>
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Timestamp</th>
-                <th>Category</th>
-                <th>Action</th>
-                <th>Status</th>
-                <th>Message</th>
-              </tr>
-            </thead>
-            <tbody>
-              {auditEvents.map((event) => (
-                <tr key={event.id}>
-                  <td>{event.timestamp}</td>
-                  <td>{event.category}</td>
-                  <td>{event.action}</td>
-                  <td>{event.status}</td>
-                  <td>
-                    {event.code !== undefined ? `${event.code}: ` : ''}
-                    {event.message}
-                  </td>
-                </tr>
-              ))}
-              {auditEvents.length === 0 && (
-                <tr>
-                  <td colSpan={5} className="empty-cell">
-                    No events recorded yet.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </section>
-      )}
+          {mutationSuccess !== null && (
+            <section className="notice success-panel">
+              <p className="success-text">{mutationSuccess}</p>
+            </section>
+          )}
 
-      <section className="panel">
-        <h2>Priority 4 status</h2>
-        <p className="meta-text">All Priority 4 UI items are now implemented.</p>
-      </section>
+          {renderMainContent()}
+        </section>
+      </div>
+      {renderModal()}
     </main>
   )
+}
+
+interface ModalShellProps {
+  title: string
+  children: ReactNode
+  footer: ReactNode
+  onClose: () => void
+}
+
+function ModalShell({ title, children, footer, onClose }: ModalShellProps): ReactNode {
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-card" onClick={(event) => event.stopPropagation()}>
+        <header className="modal-header">
+          <h3>{title}</h3>
+          <button type="button" className="icon-button" onClick={onClose}>
+            x
+          </button>
+        </header>
+        <div className="modal-content">{children}</div>
+        <footer className="modal-footer">{footer}</footer>
+      </div>
+    </div>
+  )
+}
+
+function viewTitle(activeView: ActiveView): string {
+  if (activeView === 'objects') {
+    return 'Objects'
+  }
+  if (activeView === 'rules') {
+    return 'Rules'
+  }
+  if (activeView === 'policy') {
+    return 'Generated Policy'
+  }
+  if (activeView === 'diagnostics') {
+    return 'Diagnostics'
+  }
+  return 'Audit / Events'
+}
+
+function viewSubtitle(activeView: ActiveView, objectsScope: ObjectsScope): string {
+  if (activeView === 'objects') {
+    return objectsScope === 'network'
+      ? 'Read objects in table format. Use toolbar actions to create, edit, or delete.'
+      : 'Read services in table format. Use toolbar actions to create, edit, or delete.'
+  }
+  if (activeView === 'rules') {
+    return 'Read rules in table format. Use toolbar actions to create, edit, or delete.'
+  }
+  if (activeView === 'policy') {
+    return 'Latest generated policy from dry-run response.'
+  }
+  if (activeView === 'diagnostics') {
+    return 'Diagnostics payload from policy generation endpoint.'
+  }
+  return 'Client-side timeline of auth, read, and write operations.'
 }
 
 function useStateStoredSession(): [
