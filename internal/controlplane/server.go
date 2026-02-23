@@ -12,6 +12,7 @@ import (
 	"log"
 	"net/http"
 	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,8 +36,11 @@ type policyDiagnostics struct {
 	DBNetworkObjects        []shared.NetworkObject
 	DBServiceObjects        []shared.ServiceObject
 	DBRules                 []shared.Rule
+	AgentGroupIDs           []string
 	InlineServiceObjects    []shared.ServiceObject
 	InlineRules             []shared.Rule
+	TargetMatchedRuleIDs    []string
+	TargetSkippedRuleIDs    []string
 	FinalServiceObjects     []shared.ServiceObject
 	FinalRules              []shared.Rule
 	SkippedServiceObjectIDs []string
@@ -50,7 +54,7 @@ const (
 )
 
 func NewServer(cfg Config) (*Server, error) {
-	store, err := NewStore(cfg.DBPath, cfg.ActivationTokens)
+	store, err := NewStore(cfg.DBPath, cfg.ActivationTokens, cfg.ActivationTokenGroups)
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +139,8 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !s.store.ConsumeActivationToken(req.ActivationToken) {
+	bootstrapGroupName, ok := s.store.ConsumeActivationToken(req.ActivationToken)
+	if !ok {
 		writeAPIError(w, http.StatusBadRequest, "INVALID_PAYLOAD", "invalid or already used activation token", nil)
 		return
 	}
@@ -156,6 +161,18 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		}
 		writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to register agent", nil)
 		return
+	}
+
+	if strings.TrimSpace(bootstrapGroupName) != "" {
+		group, err := s.store.EnsureAgentGroupByName(s.cfg.OrganizationID, bootstrapGroupName)
+		if err != nil {
+			writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to ensure bootstrap agent group", map[string]any{"error": err.Error()})
+			return
+		}
+		if err := s.store.AssignAgentToGroup(s.cfg.OrganizationID, agent.ID, group.ID); err != nil && !errors.Is(err, ErrMembershipAlreadyExists) {
+			writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to assign bootstrap agent group", map[string]any{"error": err.Error()})
+			return
+		}
 	}
 
 	accessToken, err := issueToken(s.cfg.JWTSecret, "access", agent.ID, s.cfg.OrganizationID, s.cfg.AccessTokenTTL, now)
@@ -321,6 +338,12 @@ func (s *Server) handleConfigDiagnostics(w http.ResponseWriter, r *http.Request)
 			"final_service_objects":      diagnostics.FinalServiceObjects,
 			"final_rules":                diagnostics.FinalRules,
 		},
+		"targeting": map[string]any{
+			"agent_group_ids":   diagnostics.AgentGroupIDs,
+			"matched_rule_ids":  diagnostics.TargetMatchedRuleIDs,
+			"skipped_rule_ids":  diagnostics.TargetSkippedRuleIDs,
+			"scoped_rule_count": len(diagnostics.TargetMatchedRuleIDs),
+		},
 		"load_warnings": diagnostics.LoadWarnings,
 		"policy":        diagnostics.Policy,
 		"validation": shared.PolicyValidationResponse{
@@ -481,6 +504,21 @@ func (s *Server) handleManagementAPI(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch {
+	case len(parts) == 4 && parts[3] == "groups":
+		s.handleGroups(w, r, orgID, "")
+		return
+	case len(parts) == 5 && parts[3] == "groups":
+		s.handleGroups(w, r, orgID, parts[4])
+		return
+	case len(parts) == 4 && parts[3] == "agents":
+		s.handleAgents(w, r, orgID)
+		return
+	case len(parts) == 6 && parts[3] == "agents" && parts[5] == "groups":
+		s.handleAgentGroupMemberships(w, r, orgID, parts[4], "")
+		return
+	case len(parts) == 7 && parts[3] == "agents" && parts[5] == "groups":
+		s.handleAgentGroupMemberships(w, r, orgID, parts[4], parts[6])
+		return
 	case len(parts) == 5 && parts[3] == "objects" && parts[4] == "network":
 		s.handleNetworkObjects(w, r, orgID, "")
 		return
@@ -877,6 +915,10 @@ func (s *Server) handleRules(w http.ResponseWriter, r *http.Request, orgID, rule
 			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), nil)
 			return
 		}
+		if err := s.validateRuleTargetReference(orgID, &req); err != nil {
+			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), nil)
+			return
+		}
 		if strings.TrimSpace(req.ID) == "" {
 			req.ID = uuid.NewString()
 		}
@@ -918,6 +960,10 @@ func (s *Server) handleRules(w http.ResponseWriter, r *http.Request, orgID, rule
 			return
 		}
 		if err := validateRulePayload(&req); err != nil {
+			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), nil)
+			return
+		}
+		if err := s.validateRuleTargetReference(orgID, &req); err != nil {
 			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), nil)
 			return
 		}
@@ -1009,6 +1055,250 @@ func (s *Server) handleRules(w http.ResponseWriter, r *http.Request, orgID, rule
 	}
 }
 
+func (s *Server) handleGroups(w http.ResponseWriter, r *http.Request, orgID, groupID string) {
+	switch r.Method {
+	case http.MethodGet:
+		if groupID != "" {
+			writeAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "GET by id is not implemented yet", nil)
+			return
+		}
+		items, err := s.store.ListAgentGroups(orgID)
+		if err != nil {
+			writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to list groups", map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		return
+	case http.MethodPost:
+		if groupID != "" {
+			writeAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "POST is only allowed on collection endpoint", nil)
+			return
+		}
+		var req shared.AgentGroup
+		if err := decodeJSONBody(r, &req); err != nil {
+			writeAPIError(w, http.StatusBadRequest, "INVALID_PAYLOAD", "invalid group payload", map[string]any{"error": err.Error()})
+			return
+		}
+		req.Name = strings.TrimSpace(req.Name)
+		if req.Name == "" {
+			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "group name is required", nil)
+			return
+		}
+		if strings.TrimSpace(req.ID) == "" {
+			req.ID = uuid.NewString()
+		}
+		created, err := s.store.CreateAgentGroup(orgID, req)
+		if err != nil {
+			if errors.Is(err, ErrGroupAlreadyExists) {
+				writeAPIError(w, http.StatusConflict, "CONFLICT", "group name already exists", nil)
+				return
+			}
+			writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to create group", map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusCreated, created)
+		return
+	case http.MethodPut:
+		if strings.TrimSpace(groupID) == "" {
+			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "group id is required in path", nil)
+			return
+		}
+		var req shared.AgentGroup
+		if err := decodeJSONBody(r, &req); err != nil {
+			writeAPIError(w, http.StatusBadRequest, "INVALID_PAYLOAD", "invalid group payload", map[string]any{"error": err.Error()})
+			return
+		}
+		if strings.TrimSpace(req.ID) != "" && req.ID != groupID {
+			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "payload id must match path id", nil)
+			return
+		}
+		req.Name = strings.TrimSpace(req.Name)
+		if req.Name == "" {
+			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "group name is required", nil)
+			return
+		}
+		updated, err := s.store.UpdateAgentGroup(orgID, groupID, req)
+		if err != nil {
+			switch {
+			case errors.Is(err, ErrNotFound):
+				writeAPIError(w, http.StatusNotFound, "NOT_FOUND", "group not found", nil)
+				return
+			case errors.Is(err, ErrGroupAlreadyExists):
+				writeAPIError(w, http.StatusConflict, "CONFLICT", "group name already exists", nil)
+				return
+			default:
+				writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to update group", map[string]any{"error": err.Error()})
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, updated)
+		return
+	case http.MethodDelete:
+		if strings.TrimSpace(groupID) == "" {
+			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "group id is required in path", nil)
+			return
+		}
+		references, err := s.store.ListRuleIDsTargetingGroup(orgID, groupID)
+		if err != nil {
+			writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to check group references", map[string]any{"error": err.Error()})
+			return
+		}
+		if len(references) > 0 {
+			writeAPIError(w, http.StatusConflict, "CONFLICT", "group is still referenced by existing rules", map[string]any{
+				"group_id":             groupID,
+				"referencing_rule_ids": references,
+			})
+			return
+		}
+		err = s.store.DeleteAgentGroup(orgID, groupID)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				writeAPIError(w, http.StatusNotFound, "NOT_FOUND", "group not found", nil)
+				return
+			}
+			writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to delete group", map[string]any{"error": err.Error()})
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	default:
+		writeAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed", nil)
+		return
+	}
+}
+
+func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request, orgID string) {
+	if r.Method != http.MethodGet {
+		writeAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed", nil)
+		return
+	}
+	items, err := s.store.ListManagedAgents(orgID)
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to list agents", map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleAgentGroupMemberships(w http.ResponseWriter, r *http.Request, orgID, agentID, groupID string) {
+	if strings.TrimSpace(agentID) == "" {
+		writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "agent id is required in path", nil)
+		return
+	}
+
+	switch r.Method {
+	case http.MethodGet:
+		if groupID != "" {
+			writeAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "GET by id is not implemented yet", nil)
+			return
+		}
+		groupIDs, err := s.store.ListGroupIDsForAgent(orgID, agentID)
+		if err != nil {
+			writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to list agent groups", map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"agent_id":  agentID,
+			"group_ids": groupIDs,
+		})
+		return
+	case http.MethodPost:
+		if groupID != "" {
+			writeAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "POST is only allowed on collection endpoint", nil)
+			return
+		}
+		var req struct {
+			GroupID string `json:"group_id"`
+		}
+		if err := decodeJSONBody(r, &req); err != nil {
+			writeAPIError(w, http.StatusBadRequest, "INVALID_PAYLOAD", "invalid membership payload", map[string]any{"error": err.Error()})
+			return
+		}
+		req.GroupID = strings.TrimSpace(req.GroupID)
+		if req.GroupID == "" {
+			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "group_id is required", nil)
+			return
+		}
+		currentGroupIDs, err := s.store.ListGroupIDsForAgent(orgID, agentID)
+		if err != nil {
+			writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to load current agent groups", map[string]any{"error": err.Error()})
+			return
+		}
+		candidateGroupIDs := append([]string{}, currentGroupIDs...)
+		if !slices.Contains(candidateGroupIDs, req.GroupID) {
+			candidateGroupIDs = append(candidateGroupIDs, req.GroupID)
+		}
+		lockoutIssues, err := s.validateAgentMembershipLockout(orgID, agentID, candidateGroupIDs)
+		if err != nil {
+			writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to validate lockout risk for membership create", map[string]any{"error": err.Error()})
+			return
+		}
+		if len(lockoutIssues) > 0 {
+			writeAPIError(w, http.StatusConflict, "LOCKOUT_RISK_DETECTED", "candidate membership change failed lockout-prevention checks", map[string]any{"issues": lockoutIssues})
+			return
+		}
+		err = s.store.AssignAgentToGroup(orgID, agentID, req.GroupID)
+		if err != nil {
+			switch {
+			case errors.Is(err, ErrNotFound):
+				writeAPIError(w, http.StatusNotFound, "NOT_FOUND", "agent or group not found", nil)
+				return
+			case errors.Is(err, ErrMembershipAlreadyExists):
+				writeAPIError(w, http.StatusConflict, "CONFLICT", "membership already exists", nil)
+				return
+			default:
+				writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to assign agent to group", map[string]any{"error": err.Error()})
+				return
+			}
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"agent_id": agentID,
+			"group_id": req.GroupID,
+		})
+		return
+	case http.MethodDelete:
+		if strings.TrimSpace(groupID) == "" {
+			writeAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "group id is required in path", nil)
+			return
+		}
+		currentGroupIDs, err := s.store.ListGroupIDsForAgent(orgID, agentID)
+		if err != nil {
+			writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to load current agent groups", map[string]any{"error": err.Error()})
+			return
+		}
+		candidateGroupIDs := make([]string, 0, len(currentGroupIDs))
+		for _, existingID := range currentGroupIDs {
+			if existingID == groupID {
+				continue
+			}
+			candidateGroupIDs = append(candidateGroupIDs, existingID)
+		}
+		lockoutIssues, err := s.validateAgentMembershipLockout(orgID, agentID, candidateGroupIDs)
+		if err != nil {
+			writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to validate lockout risk for membership delete", map[string]any{"error": err.Error()})
+			return
+		}
+		if len(lockoutIssues) > 0 {
+			writeAPIError(w, http.StatusConflict, "LOCKOUT_RISK_DETECTED", "candidate membership change failed lockout-prevention checks", map[string]any{"issues": lockoutIssues})
+			return
+		}
+		err = s.store.RemoveAgentFromGroup(orgID, agentID, groupID)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				writeAPIError(w, http.StatusNotFound, "NOT_FOUND", "membership not found", nil)
+				return
+			}
+			writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to remove agent from group", map[string]any{"error": err.Error()})
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	default:
+		writeAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed", nil)
+		return
+	}
+}
+
 func validateNetworkObjectPayload(req *shared.NetworkObject) error {
 	req.Type = strings.ToLower(strings.TrimSpace(req.Type))
 	if strings.TrimSpace(req.Name) == "" || req.Type == "" || len(req.Values) == 0 {
@@ -1054,7 +1344,41 @@ func validateRulePayload(req *shared.Rule) error {
 	if req.Service.Type == "" {
 		req.Service.Type = "any"
 	}
+	req.TargetScope = strings.ToLower(strings.TrimSpace(req.TargetScope))
+	if req.TargetScope == "" {
+		req.TargetScope = "all"
+	}
+	switch req.TargetScope {
+	case "all":
+		req.TargetRef = ""
+	case "group", "agent":
+		req.TargetRef = strings.TrimSpace(req.TargetRef)
+		if req.TargetRef == "" {
+			return errors.New("target_ref is required for target_scope group or agent")
+		}
+	default:
+		return errors.New("target_scope must be all, group or agent")
+	}
 	return nil
+}
+
+func (s *Server) validateRuleTargetReference(orgID string, req *shared.Rule) error {
+	switch req.TargetScope {
+	case "all":
+		return nil
+	case "group":
+		if !s.store.groupExistsInOrg(orgID, req.TargetRef) {
+			return errors.New("target_ref group does not exist")
+		}
+		return nil
+	case "agent":
+		if !s.store.agentExistsInOrg(orgID, req.TargetRef) {
+			return errors.New("target_ref agent does not exist")
+		}
+		return nil
+	default:
+		return errors.New("invalid target_scope")
+	}
 }
 
 func buildDryRunStatusReport(agentID string, policy shared.Policy, validation shared.PolicyValidationResponse, checksum string, execMS int) shared.StatusReport {
@@ -1121,7 +1445,95 @@ func (s *Server) validateManagementWriteLockout(orgID string, mutate func(*polic
 		return nil, err
 	}
 
-	candidate := s.buildPolicyFromData("management-write-preflight", orgID, draft.networkObjects, draft.serviceObjects, draft.rules)
+	type target struct {
+		agentID  string
+		groupIDs []string
+		label    string
+	}
+	targets := []target{
+		{
+			agentID:  "management-write-preflight",
+			groupIDs: []string{},
+			label:    "all",
+		},
+	}
+	targetSeen := map[string]struct{}{
+		"all": {},
+	}
+
+	for _, rule := range draft.rules {
+		scope := strings.ToLower(strings.TrimSpace(rule.TargetScope))
+		ref := strings.TrimSpace(rule.TargetRef)
+		switch scope {
+		case "group":
+			if ref == "" {
+				continue
+			}
+			key := "group:" + ref
+			if _, exists := targetSeen[key]; exists {
+				continue
+			}
+			targetSeen[key] = struct{}{}
+			targets = append(targets, target{
+				agentID:  "management-write-preflight-group-" + ref,
+				groupIDs: []string{ref},
+				label:    key,
+			})
+		case "agent":
+			if ref == "" {
+				continue
+			}
+			key := "agent:" + ref
+			if _, exists := targetSeen[key]; exists {
+				continue
+			}
+			targetSeen[key] = struct{}{}
+			targets = append(targets, target{
+				agentID:  ref,
+				groupIDs: []string{},
+				label:    key,
+			})
+		}
+	}
+
+	issues := make([]shared.ValidationIssue, 0)
+	for _, target := range targets {
+		targetedRules, _, _ := filterRulesForAgent(draft.rules, target.agentID, target.groupIDs)
+		candidate := s.buildPolicyFromData(
+			target.agentID,
+			orgID,
+			target.groupIDs,
+			draft.networkObjects,
+			draft.serviceObjects,
+			targetedRules,
+		)
+		validationErrors, _ := validateCandidatePolicy(candidate, s.cfg)
+		for _, v := range validationErrors {
+			if strings.EqualFold(v.Code, "LOCKOUT_RISK_DETECTED") {
+				if target.label != "all" {
+					v.Message = fmt.Sprintf("%s [%s]", v.Message, target.label)
+				}
+				issues = append(issues, v)
+			}
+		}
+	}
+	return issues, nil
+}
+
+func (s *Server) validateAgentMembershipLockout(orgID, agentID string, candidateGroupIDs []string) ([]shared.ValidationIssue, error) {
+	draft, err := s.loadPolicyDraft(orgID)
+	if err != nil {
+		return nil, err
+	}
+	targetedRules, _, _ := filterRulesForAgent(draft.rules, agentID, candidateGroupIDs)
+	candidate := s.buildPolicyFromData(
+		agentID,
+		orgID,
+		candidateGroupIDs,
+		draft.networkObjects,
+		draft.serviceObjects,
+		targetedRules,
+	)
 	validationErrors, _ := validateCandidatePolicy(candidate, s.cfg)
 	issues := make([]shared.ValidationIssue, 0)
 	for _, v := range validationErrors {
@@ -1237,6 +1649,17 @@ func managementOrgIDFromPath(path string) string {
 
 func managementResourceFromPath(path string) string {
 	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) >= 4 && parts[0] == "api" && parts[1] == "organizations" {
+		if parts[3] == "groups" {
+			return "agent_group"
+		}
+		if parts[3] == "agents" {
+			if len(parts) >= 6 && parts[5] == "groups" {
+				return "agent_group_membership"
+			}
+			return "agent"
+		}
+	}
 	if len(parts) >= 5 && parts[0] == "api" && parts[1] == "organizations" && parts[3] == "objects" {
 		switch parts[4] {
 		case "network":
@@ -1331,18 +1754,29 @@ func (s *Server) generatePolicyDiagnostics(orgID, agentID string) policyDiagnost
 		dbRules = []shared.Rule{}
 	}
 
+	agentGroupIDs, err := s.store.ListGroupIDsForAgent(orgID, agentID)
+	if err != nil {
+		loadWarnings = append(loadWarnings, fmt.Sprintf("failed to list agent groups: %v", err))
+		agentGroupIDs = []string{}
+	}
+
+	targetedRules, matchedRuleIDs, skippedRuleIDs := filterRulesForAgent(dbRules, agentID, agentGroupIDs)
+
 	inlineServices := s.inlineServiceObjects()
 	inlineRules := s.inlineSafetyRules()
 	serviceObjects, skippedServiceIDs := mergeServiceObjectsWithDiagnostics(inlineServices, dbServices)
-	rules := mergeRules(inlineRules, dbRules)
+	rules := mergeRules(inlineRules, targetedRules)
 
-	policy := s.buildPolicyFromData(agentID, orgID, dbNetworks, dbServices, dbRules)
+	policy := s.buildPolicyFromData(agentID, orgID, agentGroupIDs, dbNetworks, dbServices, targetedRules)
 	return policyDiagnostics{
 		DBNetworkObjects:        dbNetworks,
 		DBServiceObjects:        dbServices,
 		DBRules:                 dbRules,
+		AgentGroupIDs:           agentGroupIDs,
 		InlineServiceObjects:    inlineServices,
 		InlineRules:             inlineRules,
+		TargetMatchedRuleIDs:    matchedRuleIDs,
+		TargetSkippedRuleIDs:    skippedRuleIDs,
 		FinalServiceObjects:     serviceObjects,
 		FinalRules:              rules,
 		SkippedServiceObjectIDs: skippedServiceIDs,
@@ -1351,7 +1785,7 @@ func (s *Server) generatePolicyDiagnostics(orgID, agentID string) policyDiagnost
 	}
 }
 
-func (s *Server) buildPolicyFromData(agentID, orgID string, dbNetworks []shared.NetworkObject, dbServices []shared.ServiceObject, dbRules []shared.Rule) shared.Policy {
+func (s *Server) buildPolicyFromData(agentID, orgID string, agentGroupIDs []string, dbNetworks []shared.NetworkObject, dbServices []shared.ServiceObject, dbRules []shared.Rule) shared.Policy {
 	inlineServices := s.inlineServiceObjects()
 	inlineRules := s.inlineSafetyRules()
 	serviceObjects := mergeServiceObjects(inlineServices, dbServices)
@@ -1363,10 +1797,11 @@ func (s *Server) buildPolicyFromData(agentID, orgID string, dbNetworks []shared.
 		"ssh_cidrs":     s.cfg.SSHAllowCIDRs,
 		"api_port":      s.cfg.APIPort,
 		"api_cidrs":     s.cfg.APIAllowCIDRs,
+		"agent_groups":  agentGroupIDs,
 		"networks":      dbNetworks,
 		"services":      serviceObjects,
 		"rules":         rules,
-		"policy_schema": "v4",
+		"policy_schema": "v5",
 	})
 	_, _ = policyHash.Write(hashPayload)
 	policyID := fmt.Sprintf("poc-policy-%x", policyHash.Sum32())
@@ -1377,7 +1812,7 @@ func (s *Server) buildPolicyFromData(agentID, orgID string, dbNetworks []shared.
 		Timestamp:                 time.Now().UTC().Format(time.RFC3339),
 		OrganizationID:            orgID,
 		AgentID:                   agentID,
-		AgentGroups:               []string{"default"},
+		AgentGroups:               agentGroupIDs,
 		ConfirmationRequired:      false,
 		ConfirmationTimeoutSecond: 0,
 		DefaultPolicy: shared.DefaultPolicy{
@@ -1544,6 +1979,53 @@ func mergeRules(inline, fromDB []shared.Rule) []shared.Rule {
 		return out[i].Priority < out[j].Priority
 	})
 	return out
+}
+
+func filterRulesForAgent(rules []shared.Rule, agentID string, groupIDs []string) ([]shared.Rule, []string, []string) {
+	groupSet := make(map[string]struct{}, len(groupIDs))
+	for _, groupID := range groupIDs {
+		clean := strings.TrimSpace(groupID)
+		if clean == "" {
+			continue
+		}
+		groupSet[clean] = struct{}{}
+	}
+
+	filtered := make([]shared.Rule, 0, len(rules))
+	matchedIDs := make([]string, 0, len(rules))
+	skippedIDs := make([]string, 0, len(rules))
+
+	for _, rule := range rules {
+		scope := strings.ToLower(strings.TrimSpace(rule.TargetScope))
+		if scope == "" {
+			scope = "all"
+		}
+		ref := strings.TrimSpace(rule.TargetRef)
+		matched := false
+		switch scope {
+		case "all":
+			matched = true
+		case "group":
+			if _, ok := groupSet[ref]; ok {
+				matched = true
+			}
+		case "agent":
+			if ref != "" && ref == agentID {
+				matched = true
+			}
+		default:
+			// Invalid scope should be ignored here; payload validation blocks bad writes.
+		}
+
+		if matched {
+			filtered = append(filtered, rule)
+			matchedIDs = append(matchedIDs, rule.ID)
+		} else {
+			skippedIDs = append(skippedIDs, rule.ID)
+		}
+	}
+
+	return filtered, matchedIDs, skippedIDs
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

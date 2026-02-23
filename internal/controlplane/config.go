@@ -13,6 +13,7 @@ type Config struct {
 	JWTSecret                   string
 	OrganizationID              string
 	ActivationTokens            []string
+	ActivationTokenGroups       map[string]string
 	ManagementAPITokens         []string
 	ManagementAPIReadOnlyTokens []string
 	PollIntervalSec             int
@@ -31,6 +32,7 @@ func LoadConfig() Config {
 		DBPath:                      envOrDefault("NETCONTROL_DB_PATH", "./netcontrol.db"),
 		JWTSecret:                   envOrDefault("NETCONTROL_JWT_SECRET", "dev-secret-change-me"),
 		OrganizationID:              envOrDefault("NETCONTROL_ORG_ID", "00000000-0000-0000-0000-000000000001"),
+		ActivationTokenGroups:       parseTokenGroupMap(envOrDefault("NETCONTROL_ACTIVATION_TOKEN_GROUPS", "")),
 		ManagementAPITokens:         parseCSV(envOrDefault("NETCONTROL_MANAGEMENT_API_TOKENS", "netcontrol-dev-token")),
 		ManagementAPIReadOnlyTokens: parseCSV(envOrDefault("NETCONTROL_MANAGEMENT_API_READONLY_TOKENS", "")),
 		PollIntervalSec:             envIntOrDefault("NETCONTROL_POLL_INTERVAL", 60),
@@ -69,6 +71,24 @@ func parseCSV(raw string) []string {
 		if v != "" {
 			out = append(out, v)
 		}
+	}
+	return out
+}
+
+func parseTokenGroupMap(raw string) map[string]string {
+	out := make(map[string]string)
+	pairs := parseCSV(raw)
+	for _, pair := range pairs {
+		parts := strings.SplitN(pair, "=", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		token := strings.TrimSpace(parts[0])
+		group := strings.TrimSpace(parts[1])
+		if token == "" || group == "" {
+			continue
+		}
+		out[token] = group
 	}
 	return out
 }

@@ -74,6 +74,8 @@ type Rule struct {
 	Table       string         `json:"table"`
 	Chain       string         `json:"chain"`
 	Description string         `json:"description,omitempty"`
+	TargetScope string         `json:"target_scope,omitempty"`
+	TargetRef   string         `json:"target_ref,omitempty"`
 	Source      ObjectRef      `json:"source"`
 	Destination ObjectRef      `json:"destination"`
 	Service     ObjectRef      `json:"service"`
@@ -134,6 +136,21 @@ type Policy struct {
 	Objects                   Objects       `json:"objects"`
 	Rules                     []Rule        `json:"rules"`
 	Sets                      []SetDef      `json:"sets"`
+}
+
+type AgentGroup struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+type ManagedAgent struct {
+	ID             string   `json:"id"`
+	Hostname       string   `json:"hostname"`
+	OrganizationID string   `json:"organization_id"`
+	RegisteredAt   string   `json:"registered_at"`
+	LastSeenAt     string   `json:"last_seen_at"`
+	GroupIDs       []string `json:"group_ids"`
 }
 
 type StatusError struct {

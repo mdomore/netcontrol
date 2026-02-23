@@ -63,12 +63,46 @@ func validateCandidatePolicy(policy shared.Policy, cfg Config) (errs []shared.Va
 		if action != "accept" && action != "drop" && action != "reject" && action != "log" {
 			errs = append(errs, issue("VALIDATION_ERROR", fmt.Sprintf("unsupported action %q", rule.Action), "error", fieldPrefix+".action"))
 		}
+		errs = append(errs, validateRuleTargeting(rule, fieldPrefix)...)
 
 		errs = append(errs, validateObjectReferences(rule, networkByID, fqdnByID, serviceByID, fieldPrefix)...)
 	}
 
 	errs = append(errs, validateLockoutRisks(policy, cfg, networkByID, serviceByID)...)
 	return errs, warns
+}
+
+func validateRuleTargeting(rule shared.Rule, fieldPrefix string) []shared.ValidationIssue {
+	scope := strings.ToLower(strings.TrimSpace(rule.TargetScope))
+	if scope == "" {
+		scope = "all"
+	}
+	ref := strings.TrimSpace(rule.TargetRef)
+	switch scope {
+	case "all":
+		return nil
+	case "group", "agent":
+		if ref == "" {
+			return []shared.ValidationIssue{
+				issue(
+					"VALIDATION_ERROR",
+					fmt.Sprintf("target_ref is required for target_scope=%s", scope),
+					"error",
+					fieldPrefix+".target_ref",
+				),
+			}
+		}
+		return nil
+	default:
+		return []shared.ValidationIssue{
+			issue(
+				"VALIDATION_ERROR",
+				fmt.Sprintf("target_scope %q is invalid", rule.TargetScope),
+				"error",
+				fieldPrefix+".target_scope",
+			),
+		}
+	}
 }
 
 func validateDefaultPolicy(dp shared.DefaultPolicy) []shared.ValidationIssue {
