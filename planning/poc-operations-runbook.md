@@ -13,6 +13,7 @@ NETCONTROL_API_ALLOW_CIDRS=192.168.1.0/24 \
 NETCONTROL_SSH_PORT=22 \
 NETCONTROL_CONTROL_PLANE_API_PORT=8080 \
 NETCONTROL_ACTIVATION_TOKENS=act_client_vm1_20260223,act_client_vm2_20260223 \
+NETCONTROL_ACTIVATION_TOKEN_GROUPS=act_client_vm1_20260223=default,act_client_vm2_20260223=elb \
 NETCONTROL_MANAGEMENT_API_TOKENS=netcontrol-dev-token \
 go run ./cmd/controlplane
 ```
@@ -85,6 +86,7 @@ Required open ports:
 
 Important:
 - activation tokens are single-use and stored in SQLite
+- activation tokens can optionally bootstrap agent group assignment via `NETCONTROL_ACTIVATION_TOKEN_GROUPS`
 - refresh/access JWT lifetime is finite (defaults: access 1h, refresh 24h)
 - if host already exists, registration returns `409 CONFLICT`
 
@@ -174,9 +176,54 @@ sudo sqlite3 /var/lib/netcontrol/controlplane.db \
 "SELECT token, used, created_at, updated_at FROM activation_tokens ORDER BY created_at DESC;"
 ```
 
+Show agent groups:
+
+```bash
+sudo sqlite3 /var/lib/netcontrol/controlplane.db \
+"SELECT id, organization_id, name, description FROM agent_groups ORDER BY name ASC;"
+```
+
+Show agent-group memberships:
+
+```bash
+sudo sqlite3 /var/lib/netcontrol/controlplane.db \
+"SELECT organization_id, agent_id, group_id FROM agent_group_memberships ORDER BY agent_id, group_id;"
+```
+
 ---
 
-## 5) Behavior note for test planning
+## 5) Group-targeted rule workflow (quick reference)
+
+Create a group:
+
+```bash
+curl -s -X POST "http://127.0.0.1:8080/api/organizations/00000000-0000-0000-0000-000000000001/groups" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer netcontrol-dev-token" \
+  -d '{"name":"elb","description":"load balancer agents"}'
+```
+
+Assign agent to group:
+
+```bash
+curl -s -X POST "http://127.0.0.1:8080/api/organizations/00000000-0000-0000-0000-000000000001/agents/<agent_id>/groups" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer netcontrol-dev-token" \
+  -d '{"group_id":"<group_id>"}'
+```
+
+Create a group-scoped rule:
+
+```bash
+curl -s -X POST "http://127.0.0.1:8080/api/organizations/00000000-0000-0000-0000-000000000001/rules" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer netcontrol-dev-token" \
+  -d '{"priority":220,"table":"inet","chain":"input","target_scope":"group","target_ref":"<group_id>","source":{"type":"network","value":"192.168.1.0/24"},"destination":{"type":"any","value":""},"service":{"type":"object","value":"svc_ssh"},"action":"accept","description":"group-scoped rule"}'
+```
+
+---
+
+## 6) Behavior note for test planning
 
 Current registration flow consumes activation token before duplicate-hostname conflict check.  
 If registration then fails with `409 CONFLICT`, that activation token may already be consumed.  

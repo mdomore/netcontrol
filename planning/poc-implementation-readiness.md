@@ -20,6 +20,11 @@ This document is the current POC status snapshot (updated after implementation w
   - `PUT/DELETE /api/organizations/{org_id}/objects/service/{object_id}`
   - `GET/POST /api/organizations/{org_id}/rules`
   - `PUT/DELETE /api/organizations/{org_id}/rules/{rule_id}`
+  - `GET/POST /api/organizations/{org_id}/groups`
+  - `PUT/DELETE /api/organizations/{org_id}/groups/{group_id}`
+  - `GET /api/organizations/{org_id}/agents`
+  - `GET/POST /api/organizations/{org_id}/agents/{agent_id}/groups`
+  - `DELETE /api/organizations/{org_id}/agents/{agent_id}/groups/{group_id}`
 - [x] SQLite persistence in Control Plane:
   - activation tokens
   - agent registration state
@@ -28,6 +33,8 @@ This document is the current POC status snapshot (updated after implementation w
 - [x] Policy generation:
   - inline safety rules from env vars (SSH/API LAN allow + egress HTTPS)
   - merged with DB CRUD rules and objects
+  - rule targeting by scope (`all`, `group`, `agent`)
+  - agent group memberships included in policy output
 - [x] Agent behavior:
   - persistent local state file
   - polling loop with `last_policy_id`
@@ -44,8 +51,9 @@ This document is the current POC status snapshot (updated after implementation w
   - POC operations runbook (`planning/poc-operations-runbook.md`)
 - [x] UI management interface:
   - token login/session flow for management API usage
-  - read-only views for objects, rules, generated policy, diagnostics
-  - CRUD flows for network objects, service objects, and rules
+  - read-only views for objects, rules, groups/agents, generated policy, diagnostics
+  - CRUD flows for network objects, service objects, rules, and groups
+  - agent-to-group assignment flow
   - explicit lockout/conflict error surfacing
   - basic client-side audit/events timeline
 
@@ -66,7 +74,8 @@ This document is the current POC status snapshot (updated after implementation w
 
 - Management CRUD API now supports token roles (write vs read-only), with basic write audit logs
 - UI now supports token login, read views, CRUD, conflict surfacing, and client-side event timeline, but remains a basic single-page interface
-- CRUD now supports GET/POST/PUT/DELETE for network objects, service objects, and rules
+- CRUD now supports GET/POST/PUT/DELETE for network objects, service objects, rules, and groups
+- Grouping and rule targeting exist, but there is no full staged policy profile workflow yet
 - No full policy promotion workflow (dev/staging/prod)
 - No comprehensive automated integration test suite
 - No control-plane systemd/deployment hardening package yet

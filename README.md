@@ -83,6 +83,7 @@ Run a local end-to-end smoke test:
 
 Useful environment variables:
 - `NETCONTROL_ACTIVATION_TOKEN` (default: `act_demo_token`)
+- `NETCONTROL_ACTIVATION_TOKEN_GROUPS` optional CSV token->group bootstrap mapping (`token=group,token2=group2`)
 - `NETCONTROL_CONTROL_PLANE_URL` (default: `http://127.0.0.1:8080`)
 - `NETCONTROL_NFT_MODE` (`mock`, `check`, or `apply`; default: `mock`)
 - `NETCONTROL_RUN_ONCE` (`true` for one cycle, `false` for daemon mode)
@@ -131,13 +132,18 @@ POC CRUD endpoints (token auth required):
 - `PUT/DELETE /api/organizations/{org_id}/objects/service/{object_id}`
 - `GET/POST /api/organizations/{org_id}/rules`
 - `PUT/DELETE /api/organizations/{org_id}/rules/{rule_id}`
+- `GET/POST /api/organizations/{org_id}/groups`
+- `PUT/DELETE /api/organizations/{org_id}/groups/{group_id}`
+- `GET /api/organizations/{org_id}/agents`
+- `GET/POST /api/organizations/{org_id}/agents/{agent_id}/groups`
+- `DELETE /api/organizations/{org_id}/agents/{agent_id}/groups/{group_id}`
 
 With default org id:
 - `00000000-0000-0000-0000-000000000001`
 - default write token: `netcontrol-dev-token` (change with `NETCONTROL_MANAGEMENT_API_TOKENS`)
 
 Role behavior:
-- Tokens in `NETCONTROL_MANAGEMENT_API_TOKENS`: read + write (`GET`, `POST`)
+- Tokens in `NETCONTROL_MANAGEMENT_API_TOKENS`: read + write (`GET`, `POST`, `PUT`, `DELETE`)
 - Tokens in `NETCONTROL_MANAGEMENT_API_READONLY_TOKENS`: read-only (`GET`), write methods return `403`
 - Management write requests are audit-logged by Control Plane (method/path/org/resource/role/status/client IP/latency)
 
@@ -165,6 +171,24 @@ curl -s -X POST "http://127.0.0.1:8080/api/organizations/00000000-0000-0000-0000
   -H "Authorization: Bearer ${MGMT_WRITE_TOKEN}" \
   -d '{"priority":200,"table":"inet","chain":"input","source":{"type":"network","value":"192.168.1.0/24"},"destination":{"type":"any","value":""},"service":{"type":"object","value":"svc_ssh"},"action":"accept","description":"allow ssh from lan"}'
 
+# Create an agent group
+curl -s -X POST "http://127.0.0.1:8080/api/organizations/00000000-0000-0000-0000-000000000001/groups" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer ${MGMT_WRITE_TOKEN}" \
+  -d '{"name":"elb","description":"load balancer agents"}'
+
+# Assign agent to group
+curl -s -X POST "http://127.0.0.1:8080/api/organizations/00000000-0000-0000-0000-000000000001/agents/<agent_id>/groups" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer ${MGMT_WRITE_TOKEN}" \
+  -d '{"group_id":"<group_id>"}'
+
+# Create a group-targeted rule
+curl -s -X POST "http://127.0.0.1:8080/api/organizations/00000000-0000-0000-0000-000000000001/rules" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer ${MGMT_WRITE_TOKEN}" \
+  -d '{"priority":220,"table":"inet","chain":"input","target_scope":"group","target_ref":"<group_id>","source":{"type":"network","value":"192.168.1.0/24"},"destination":{"type":"any","value":""},"service":{"type":"object","value":"svc_ssh"},"action":"accept","description":"allow ssh from lan for elb group"}'
+
 # Update existing rule by id
 curl -s -X PUT "http://127.0.0.1:8080/api/organizations/00000000-0000-0000-0000-000000000001/rules/<rule_id>" \
   -H "Content-Type: application/json" \
@@ -182,9 +206,11 @@ curl -s "http://127.0.0.1:8080/api/organizations/00000000-0000-0000-0000-0000000
 
 Notes:
 - Rules from this CRUD API are now included in `/v1/config/pull` policy generation.
+- Rule targeting is supported with `target_scope` (`all`, `group`, `agent`) and `target_ref`.
 - Priorities `0-199` are reserved for inline safety rules (SSH/API LAN allow and control-plane egress).
 - Custom rules should use priority `>= 200`.
 - Deleting a network/service object returns `409 CONFLICT` when it is still referenced by one or more rules.
+- Deleting a group returns `409 CONFLICT` when it is still referenced by one or more rules.
 - CRUD write requests run a control-plane lockout preflight check and return `409 LOCKOUT_RISK_DETECTED` if management access safety would be violated.
 
 ## Policy Validation API (pre-flight)
@@ -216,6 +242,7 @@ Behavior:
   - DB inputs (objects/rules)
   - inline safety objects/rules
   - merge output and skipped duplicate service object IDs
+  - targeting output (agent groups, matched/skipped scoped rule IDs)
   - final generated policy and validation result
 
 Example:
@@ -254,8 +281,9 @@ curl -s -X POST "http://127.0.0.1:8080/v1/config/dry-run" \
 UI is available in `ui/` using React + TypeScript + Vite, with:
 
 - token login/session flow
-- read-only views for objects, rules, generated policy, and diagnostics
-- CRUD flows for network/service objects and rules
+- read-only views for objects, rules, groups/agents, generated policy, and diagnostics
+- CRUD flows for network/service objects, rules, and groups
+- agent-to-group assignment workflow
 - lockout/conflict error surfacing (`LOCKOUT_RISK_DETECTED`, reference conflicts)
 - basic audit/events timeline
 

@@ -11,6 +11,8 @@ import './App.css'
 import { appConfig } from './app/config'
 import { ApiRequestError, apiRequest } from './lib/api'
 import type {
+  AgentGroup,
+  ManagedAgent,
   NetworkObject,
   PagelessListResponse,
   PolicyDiagnosticsResponse,
@@ -31,7 +33,7 @@ interface LoginFormState {
   token: string
 }
 
-type ActiveView = 'objects' | 'rules' | 'policy' | 'diagnostics' | 'audit'
+type ActiveView = 'objects' | 'rules' | 'groups' | 'policy' | 'diagnostics' | 'audit'
 type ObjectsScope = 'network' | 'service'
 
 interface NetworkFormState {
@@ -61,7 +63,15 @@ interface RuleFormState {
   destinationValue: string
   serviceType: string
   serviceValue: string
+  targetScope: 'all' | 'group' | 'agent'
+  targetRef: string
   action: string
+  description: string
+}
+
+interface GroupFormState {
+  id: string | null
+  name: string
   description: string
 }
 
@@ -85,7 +95,9 @@ type ModalState =
   | { kind: 'network-form'; mode: 'create' | 'edit' }
   | { kind: 'service-form'; mode: 'create' | 'edit' }
   | { kind: 'rule-form'; mode: 'create' | 'edit' }
-  | { kind: 'confirm-delete'; entity: 'network' | 'service' | 'rule'; id: string; label: string }
+  | { kind: 'group-form'; mode: 'create' | 'edit' }
+  | { kind: 'assign-agent-groups' }
+  | { kind: 'confirm-delete'; entity: 'network' | 'service' | 'rule' | 'group'; id: string; label: string }
   | null
 
 const storageKey = 'netcontrol-ui-session'
@@ -101,6 +113,8 @@ const defaultRuleFormState: RuleFormState = {
   destinationValue: '',
   serviceType: 'object',
   serviceValue: 'svc_ssh',
+  targetScope: 'all',
+  targetRef: '',
   action: 'accept',
   description: '',
 }
@@ -123,6 +137,8 @@ function App() {
   const [networkObjects, setNetworkObjects] = useState<NetworkObject[]>([])
   const [serviceObjects, setServiceObjects] = useState<ServiceObject[]>([])
   const [rules, setRules] = useState<Rule[]>([])
+  const [groups, setGroups] = useState<AgentGroup[]>([])
+  const [agents, setAgents] = useState<ManagedAgent[]>([])
   const [diagnostics, setDiagnostics] = useState<PolicyDiagnosticsResponse | null>(null)
   const [dryRun, setDryRun] = useState<PolicyDryRunResponse | null>(null)
   const [isRefreshing, setIsRefreshing] = useState(false)
@@ -137,6 +153,8 @@ function App() {
   const [selectedNetworkID, setSelectedNetworkID] = useState<string | null>(null)
   const [selectedServiceID, setSelectedServiceID] = useState<string | null>(null)
   const [selectedRuleID, setSelectedRuleID] = useState<string | null>(null)
+  const [selectedGroupID, setSelectedGroupID] = useState<string | null>(null)
+  const [selectedAgentID, setSelectedAgentID] = useState<string | null>(null)
 
   const [networkForm, setNetworkForm] = useState<NetworkFormState>({
     id: null,
@@ -153,6 +171,12 @@ function App() {
     description: '',
   })
   const [ruleForm, setRuleForm] = useState<RuleFormState>(defaultRuleFormState)
+  const [groupForm, setGroupForm] = useState<GroupFormState>({
+    id: null,
+    name: '',
+    description: '',
+  })
+  const [agentGroupDraft, setAgentGroupDraft] = useState<string[]>([])
 
   const selectedNetwork = useMemo(
     () => networkObjects.find((item) => item.id === selectedNetworkID) ?? null,
@@ -165,6 +189,14 @@ function App() {
   const selectedRule = useMemo(
     () => rules.find((item) => item.id === selectedRuleID) ?? null,
     [rules, selectedRuleID],
+  )
+  const selectedGroup = useMemo(
+    () => groups.find((item) => item.id === selectedGroupID) ?? null,
+    [groups, selectedGroupID],
+  )
+  const selectedAgent = useMemo(
+    () => agents.find((item) => item.id === selectedAgentID) ?? null,
+    [agents, selectedAgentID],
   )
 
   const normalizedFilter = useMemo(
@@ -202,11 +234,32 @@ function App() {
     }
     return rules.filter((item) =>
       matchesFilter(
-        `${item.priority} ${item.table} ${item.chain} ${formatObjectRef(item.source)} ${formatObjectRef(item.destination)} ${formatObjectRef(item.service)} ${item.action} ${item.description ?? ''}`,
+        `${item.priority} ${item.table} ${item.chain} ${item.target_scope ?? 'all'} ${item.target_ref ?? ''} ${formatObjectRef(item.source)} ${formatObjectRef(item.destination)} ${formatObjectRef(item.service)} ${item.action} ${item.description ?? ''}`,
         normalizedFilter,
       ),
     )
   }, [rules, normalizedFilter])
+
+  const filteredGroups = useMemo(() => {
+    if (normalizedFilter === '') {
+      return groups
+    }
+    return groups.filter((item) =>
+      matchesFilter(`${item.name} ${item.description ?? ''} ${item.id}`, normalizedFilter),
+    )
+  }, [groups, normalizedFilter])
+
+  const filteredAgents = useMemo(() => {
+    if (normalizedFilter === '') {
+      return agents
+    }
+    return agents.filter((item) =>
+      matchesFilter(
+        `${item.hostname} ${item.id} ${item.group_ids.join(' ')} ${item.last_seen_at}`,
+        normalizedFilter,
+      ),
+    )
+  }, [agents, normalizedFilter])
 
   const filteredAuditEvents = useMemo(() => {
     if (normalizedFilter === '') {
@@ -227,8 +280,11 @@ function App() {
     if (activeView === 'rules') {
       return selectedRule !== null
     }
+    if (activeView === 'groups') {
+      return selectedGroup !== null
+    }
     return false
-  }, [activeView, objectsScope, selectedNetwork, selectedService, selectedRule])
+  }, [activeView, objectsScope, selectedNetwork, selectedService, selectedRule, selectedGroup])
 
   const addAuditEvent = useCallback((event: Omit<AuditEvent, 'id' | 'timestamp'>): void => {
     setAuditEvents((current) =>
@@ -313,11 +369,15 @@ function App() {
     setNetworkObjects([])
     setServiceObjects([])
     setRules([])
+    setGroups([])
+    setAgents([])
     setDiagnostics(null)
     setDryRun(null)
     setSelectedNetworkID(null)
     setSelectedServiceID(null)
     setSelectedRuleID(null)
+    setSelectedGroupID(null)
+    setSelectedAgentID(null)
     setModalState(null)
     setActiveView('objects')
     setObjectsScope('network')
@@ -338,7 +398,7 @@ function App() {
     setIsRefreshing(true)
     setReadOnlyError(null)
     try {
-      const [networkResp, serviceResp, rulesResp, diagnosticsResp, dryRunResp] =
+      const [networkResp, serviceResp, rulesResp, groupsResp, agentsResp, diagnosticsResp, dryRunResp] =
         await Promise.all([
           apiRequest<PagelessListResponse<NetworkObject>>({
             session,
@@ -354,6 +414,16 @@ function App() {
             session,
             method: 'GET',
             path: `/api/organizations/${orgID}/rules`,
+          }),
+          apiRequest<PagelessListResponse<AgentGroup>>({
+            session,
+            method: 'GET',
+            path: `/api/organizations/${orgID}/groups`,
+          }),
+          apiRequest<PagelessListResponse<ManagedAgent>>({
+            session,
+            method: 'GET',
+            path: `/api/organizations/${orgID}/agents`,
           }),
           apiRequest<PolicyDiagnosticsResponse>({
             session,
@@ -375,6 +445,8 @@ function App() {
       setNetworkObjects(networkResp.items)
       setServiceObjects(serviceResp.items)
       setRules(rulesResp.items)
+      setGroups(groupsResp.items)
+      setAgents(agentsResp.items)
       setDiagnostics(diagnosticsResp)
       setDryRun(dryRunResp)
       setLastRefreshAt(new Date().toISOString())
@@ -382,7 +454,7 @@ function App() {
         category: 'read',
         action: 'refresh_read_only',
         status: 'success',
-        message: `Loaded ${networkResp.items.length} network objects, ${serviceResp.items.length} service objects, and ${rulesResp.items.length} rules.`,
+        message: `Loaded ${networkResp.items.length} network objects, ${serviceResp.items.length} service objects, ${rulesResp.items.length} rules, ${groupsResp.items.length} groups, and ${agentsResp.items.length} agents.`,
       })
     } catch (error) {
       if (error instanceof ApiRequestError) {
@@ -450,6 +522,18 @@ function App() {
       setSelectedRuleID(null)
     }
   }, [rules, selectedRuleID])
+
+  useEffect(() => {
+    if (selectedGroupID !== null && !groups.some((item) => item.id === selectedGroupID)) {
+      setSelectedGroupID(null)
+    }
+  }, [groups, selectedGroupID])
+
+  useEffect(() => {
+    if (selectedAgentID !== null && !agents.some((item) => item.id === selectedAgentID)) {
+      setSelectedAgentID(null)
+    }
+  }, [agents, selectedAgentID])
 
   async function submitNetworkObject(): Promise<boolean> {
     if (session === null) {
@@ -671,12 +755,22 @@ function App() {
       setMutationSuccess(null)
       return false
     }
+    if (ruleForm.targetScope !== 'all' && ruleForm.targetRef.trim() === '') {
+      setMutationError({
+        code: 'VALIDATION_ERROR',
+        message: 'Target reference is required when target scope is group or agent.',
+      })
+      setMutationSuccess(null)
+      return false
+    }
 
     const payload = {
       id: ruleForm.id ?? undefined,
       priority: priorityValue,
       table: ruleForm.table.trim(),
       chain: ruleForm.chain.trim(),
+      target_scope: ruleForm.targetScope,
+      target_ref: ruleForm.targetScope === 'all' ? '' : ruleForm.targetRef.trim(),
       source: {
         type: ruleForm.sourceType.trim(),
         value: ruleForm.sourceValue.trim(),
@@ -774,6 +868,159 @@ function App() {
     }
   }
 
+  async function submitGroup(): Promise<boolean> {
+    if (session === null) {
+      return false
+    }
+    if (groupForm.name.trim() === '') {
+      setMutationError({
+        code: 'VALIDATION_ERROR',
+        message: 'Group name is required.',
+      })
+      setMutationSuccess(null)
+      return false
+    }
+
+    const payload = {
+      id: groupForm.id ?? undefined,
+      name: groupForm.name.trim(),
+      description: groupForm.description.trim(),
+    }
+
+    setIsMutating(true)
+    setMutationError(null)
+    setMutationSuccess(null)
+    const method = groupForm.id === null ? 'POST' : 'PUT'
+    const path =
+      groupForm.id === null
+        ? `/api/organizations/${encodeURIComponent(session.organizationId)}/groups`
+        : `/api/organizations/${encodeURIComponent(session.organizationId)}/groups/${encodeURIComponent(groupForm.id)}`
+    try {
+      await apiRequest({
+        session,
+        method,
+        path,
+        body: payload,
+      })
+      setMutationSuccess(groupForm.id === null ? 'Group created.' : 'Group updated.')
+      addAuditEvent({
+        category: 'write',
+        action: groupForm.id === null ? 'create_group' : 'update_group',
+        status: 'success',
+        message: `${method} ${path}`,
+      })
+      resetGroupForm()
+      await refreshReadOnlyData()
+      return true
+    } catch (error) {
+      const uiError = toUIErrorState(error)
+      setMutationError(uiError)
+      addAuditEvent({
+        category: 'write',
+        action: groupForm.id === null ? 'create_group' : 'update_group',
+        status: 'error',
+        code: uiError.code,
+        message: `${method} ${path}: ${uiError.message}`,
+      })
+      return false
+    } finally {
+      setIsMutating(false)
+    }
+  }
+
+  async function deleteGroup(id: string): Promise<boolean> {
+    if (session === null) {
+      return false
+    }
+    setIsMutating(true)
+    setMutationError(null)
+    setMutationSuccess(null)
+    const path = `/api/organizations/${encodeURIComponent(session.organizationId)}/groups/${encodeURIComponent(id)}`
+    try {
+      await apiRequest<void>({
+        session,
+        method: 'DELETE',
+        path,
+      })
+      setMutationSuccess('Group deleted.')
+      addAuditEvent({
+        category: 'write',
+        action: 'delete_group',
+        status: 'success',
+        message: `DELETE ${path}`,
+      })
+      await refreshReadOnlyData()
+      return true
+    } catch (error) {
+      const uiError = toUIErrorState(error)
+      setMutationError(uiError)
+      addAuditEvent({
+        category: 'write',
+        action: 'delete_group',
+        status: 'error',
+        code: uiError.code,
+        message: `DELETE ${path}: ${uiError.message}`,
+      })
+      return false
+    } finally {
+      setIsMutating(false)
+    }
+  }
+
+  async function submitAgentGroupAssignments(): Promise<boolean> {
+    if (session === null || selectedAgent === null) {
+      return false
+    }
+
+    const desired = new Set(agentGroupDraft)
+    const current = new Set(selectedAgent.group_ids ?? [])
+    const toAdd = [...desired].filter((id) => !current.has(id))
+    const toRemove = [...current].filter((id) => !desired.has(id))
+
+    setIsMutating(true)
+    setMutationError(null)
+    setMutationSuccess(null)
+    try {
+      for (const groupID of toAdd) {
+        await apiRequest({
+          session,
+          method: 'POST',
+          path: `/api/organizations/${encodeURIComponent(session.organizationId)}/agents/${encodeURIComponent(selectedAgent.id)}/groups`,
+          body: { group_id: groupID },
+        })
+      }
+      for (const groupID of toRemove) {
+        await apiRequest<void>({
+          session,
+          method: 'DELETE',
+          path: `/api/organizations/${encodeURIComponent(session.organizationId)}/agents/${encodeURIComponent(selectedAgent.id)}/groups/${encodeURIComponent(groupID)}`,
+        })
+      }
+      setMutationSuccess('Agent group memberships updated.')
+      addAuditEvent({
+        category: 'write',
+        action: 'update_agent_groups',
+        status: 'success',
+        message: `agent=${selectedAgent.id} added=${toAdd.length} removed=${toRemove.length}`,
+      })
+      await refreshReadOnlyData()
+      return true
+    } catch (error) {
+      const uiError = toUIErrorState(error)
+      setMutationError(uiError)
+      addAuditEvent({
+        category: 'write',
+        action: 'update_agent_groups',
+        status: 'error',
+        code: uiError.code,
+        message: uiError.message,
+      })
+      return false
+    } finally {
+      setIsMutating(false)
+    }
+  }
+
   function startEditNetworkObject(item: NetworkObject): void {
     setNetworkForm({
       id: item.id,
@@ -812,10 +1059,23 @@ function App() {
       destinationValue: item.destination.value,
       serviceType: item.service.type,
       serviceValue: item.service.value,
+      targetScope: normalizeRuleTargetScope(item.target_scope),
+      targetRef: item.target_ref ?? '',
       action: item.action,
       description: item.description ?? '',
     })
     setSelectedRuleID(item.id)
+    setMutationError(null)
+    setMutationSuccess(null)
+  }
+
+  function startEditGroup(item: AgentGroup): void {
+    setGroupForm({
+      id: item.id,
+      name: item.name,
+      description: item.description ?? '',
+    })
+    setSelectedGroupID(item.id)
     setMutationError(null)
     setMutationSuccess(null)
   }
@@ -844,6 +1104,14 @@ function App() {
     setRuleForm(defaultRuleFormState)
   }
 
+  function resetGroupForm(): void {
+    setGroupForm({
+      id: null,
+      name: '',
+      description: '',
+    })
+  }
+
   function closeModal(): void {
     setModalState(null)
   }
@@ -864,6 +1132,11 @@ function App() {
     if (activeView === 'rules') {
       resetRuleForm()
       setModalState({ kind: 'rule-form', mode: 'create' })
+      return
+    }
+    if (activeView === 'groups') {
+      resetGroupForm()
+      setModalState({ kind: 'group-form', mode: 'create' })
     }
   }
 
@@ -871,6 +1144,8 @@ function App() {
     setSelectedNetworkID(null)
     setSelectedServiceID(null)
     setSelectedRuleID(null)
+    setSelectedGroupID(null)
+    setSelectedAgentID(null)
   }
 
   function openEditModal(): void {
@@ -910,6 +1185,18 @@ function App() {
       }
       startEditRule(selectedRule)
       setModalState({ kind: 'rule-form', mode: 'edit' })
+      return
+    }
+    if (activeView === 'groups') {
+      if (selectedGroup === null) {
+        setMutationError({
+          code: 'VALIDATION_ERROR',
+          message: 'Select a group first.',
+        })
+        return
+      }
+      startEditGroup(selectedGroup)
+      setModalState({ kind: 'group-form', mode: 'edit' })
     }
   }
 
@@ -963,6 +1250,22 @@ function App() {
         id: selectedRule.id,
         label: ruleLabel !== '' ? ruleLabel : selectedRule.id,
       })
+      return
+    }
+    if (activeView === 'groups') {
+      if (selectedGroup === null) {
+        setMutationError({
+          code: 'VALIDATION_ERROR',
+          message: 'Select a group first.',
+        })
+        return
+      }
+      setModalState({
+        kind: 'confirm-delete',
+        entity: 'group',
+        id: selectedGroup.id,
+        label: selectedGroup.name,
+      })
     }
   }
 
@@ -977,6 +1280,10 @@ function App() {
       ok = await submitServiceObject()
     } else if (modalState.kind === 'rule-form') {
       ok = await submitRule()
+    } else if (modalState.kind === 'group-form') {
+      ok = await submitGroup()
+    } else if (modalState.kind === 'assign-agent-groups') {
+      ok = await submitAgentGroupAssignments()
     }
     if (ok) {
       closeModal()
@@ -992,8 +1299,10 @@ function App() {
       ok = await deleteNetworkObject(modalState.id)
     } else if (modalState.entity === 'service') {
       ok = await deleteServiceObject(modalState.id)
-    } else {
+    } else if (modalState.entity === 'rule') {
       ok = await deleteRule(modalState.id)
+    } else {
+      ok = await deleteGroup(modalState.id)
     }
     if (ok) {
       closeModal()
@@ -1001,7 +1310,7 @@ function App() {
   }
 
   function renderViewActions(): ReactNode {
-    if (activeView === 'objects' || activeView === 'rules') {
+    if (activeView === 'objects' || activeView === 'rules' || activeView === 'groups') {
       return (
         <>
           <button type="button" disabled={isMutating} onClick={openCreateModal}>
@@ -1016,6 +1325,21 @@ function App() {
           <button type="button" disabled={!hasSelection} onClick={clearSelection}>
             Clear selection
           </button>
+          {activeView === 'groups' && (
+            <button
+              type="button"
+              disabled={selectedAgent === null}
+              onClick={() => {
+                if (selectedAgent === null) {
+                  return
+                }
+                setAgentGroupDraft(selectedAgent.group_ids ?? [])
+                setModalState({ kind: 'assign-agent-groups' })
+              }}
+            >
+              Assign selected agent groups
+            </button>
+          )}
         </>
       )
     }
@@ -1147,6 +1471,7 @@ function App() {
               <tr>
                 <th>Priority</th>
                 <th>Chain</th>
+                <th>Target</th>
                 <th>Source</th>
                 <th>Destination</th>
                 <th>Service</th>
@@ -1166,6 +1491,7 @@ function App() {
                 >
                   <td>{item.priority}</td>
                   <td>{item.chain}</td>
+                  <td>{formatRuleTarget(item, groups)}</td>
                   <td>{formatObjectRef(item.source)}</td>
                   <td>{formatObjectRef(item.destination)}</td>
                   <td>{formatObjectRef(item.service)}</td>
@@ -1174,13 +1500,97 @@ function App() {
               ))}
               {filteredRules.length === 0 && (
                 <tr>
-                  <td colSpan={6} className="empty-cell">
+                  <td colSpan={7} className="empty-cell">
                     {normalizedFilter === '' ? 'No rules found.' : 'No rules match current filter.'}
                   </td>
                 </tr>
               )}
             </tbody>
           </table>
+        </section>
+      )
+    }
+    if (activeView === 'groups') {
+      return (
+        <section className="content-panel groups-grid">
+          <section>
+            <p className="meta-text">
+              Showing {filteredGroups.length} of {groups.length} groups.
+            </p>
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Description</th>
+                  <th>ID</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredGroups.map((item) => (
+                  <tr
+                    key={item.id}
+                    className={selectedGroupID === item.id ? 'row-selected' : ''}
+                    onClick={() => setSelectedGroupID(item.id)}
+                    onDoubleClick={() => {
+                      startEditGroup(item)
+                      setModalState({ kind: 'group-form', mode: 'edit' })
+                    }}
+                  >
+                    <td>{item.name}</td>
+                    <td>{item.description ?? ''}</td>
+                    <td>{item.id}</td>
+                  </tr>
+                ))}
+                {filteredGroups.length === 0 && (
+                  <tr>
+                    <td colSpan={3} className="empty-cell">
+                      {normalizedFilter === '' ? 'No groups found.' : 'No groups match current filter.'}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </section>
+
+          <section>
+            <p className="meta-text">
+              Showing {filteredAgents.length} of {agents.length} agents.
+            </p>
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Hostname</th>
+                  <th>Groups</th>
+                  <th>Last seen</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredAgents.map((item) => (
+                  <tr
+                    key={item.id}
+                    className={selectedAgentID === item.id ? 'row-selected' : ''}
+                    onClick={() => setSelectedAgentID(item.id)}
+                    onDoubleClick={() => {
+                      setSelectedAgentID(item.id)
+                      setAgentGroupDraft(item.group_ids ?? [])
+                      setModalState({ kind: 'assign-agent-groups' })
+                    }}
+                  >
+                    <td>{item.hostname}</td>
+                    <td>{formatGroupNamesFromIDs(item.group_ids ?? [], groups)}</td>
+                    <td>{item.last_seen_at}</td>
+                  </tr>
+                ))}
+                {filteredAgents.length === 0 && (
+                  <tr>
+                    <td colSpan={3} className="empty-cell">
+                      {normalizedFilter === '' ? 'No agents found.' : 'No agents match current filter.'}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </section>
         </section>
       )
     }
@@ -1477,6 +1887,66 @@ function App() {
               />
             </label>
             <label>
+              Target scope
+              <select
+                value={ruleForm.targetScope}
+                onChange={(event) =>
+                  setRuleForm((current) => {
+                    const nextScope = normalizeRuleTargetScope(event.target.value)
+                    return {
+                      ...current,
+                      targetScope: nextScope,
+                      targetRef: nextScope === 'all' ? '' : current.targetRef,
+                    }
+                  })
+                }
+              >
+                <option value="all">all</option>
+                <option value="group">group</option>
+                <option value="agent">agent</option>
+              </select>
+            </label>
+            <label>
+              Target reference
+              {ruleForm.targetScope === 'group' ? (
+                <select
+                  value={ruleForm.targetRef}
+                  onChange={(event) =>
+                    setRuleForm((current) => ({
+                      ...current,
+                      targetRef: event.target.value,
+                    }))
+                  }
+                >
+                  <option value="">select group</option>
+                  {groups.map((group) => (
+                    <option key={group.id} value={group.id}>
+                      {group.name} ({group.id})
+                    </option>
+                  ))}
+                </select>
+              ) : ruleForm.targetScope === 'agent' ? (
+                <select
+                  value={ruleForm.targetRef}
+                  onChange={(event) =>
+                    setRuleForm((current) => ({
+                      ...current,
+                      targetRef: event.target.value,
+                    }))
+                  }
+                >
+                  <option value="">select agent</option>
+                  {agents.map((agent) => (
+                    <option key={agent.id} value={agent.id}>
+                      {agent.hostname} ({agent.id})
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input value="not required for scope=all" disabled />
+              )}
+            </label>
+            <label>
               Source type
               <input
                 value={ruleForm.sourceType}
@@ -1561,6 +2031,97 @@ function App() {
               />
             </label>
           </div>
+        </ModalShell>
+      )
+    }
+
+    if (modalState.kind === 'group-form') {
+      return (
+        <ModalShell
+          title={modalState.mode === 'create' ? 'Create group' : 'Edit group'}
+          onClose={closeModal}
+          footer={
+            <>
+              <button type="button" onClick={closeModal}>
+                Cancel
+              </button>
+              <button type="button" disabled={isMutating} onClick={() => void handleModalSave()}>
+                {isMutating ? 'Saving...' : 'Save'}
+              </button>
+            </>
+          }
+        >
+          <div className="modal-form-grid">
+            <label>
+              Name
+              <input
+                value={groupForm.name}
+                onChange={(event) =>
+                  setGroupForm((current) => ({
+                    ...current,
+                    name: event.target.value,
+                  }))
+                }
+              />
+            </label>
+            <label className="full-span">
+              Description
+              <input
+                value={groupForm.description}
+                onChange={(event) =>
+                  setGroupForm((current) => ({
+                    ...current,
+                    description: event.target.value,
+                  }))
+                }
+              />
+            </label>
+          </div>
+        </ModalShell>
+      )
+    }
+
+    if (modalState.kind === 'assign-agent-groups') {
+      return (
+        <ModalShell
+          title={`Assign groups to ${selectedAgent?.hostname ?? 'agent'}`}
+          onClose={closeModal}
+          footer={
+            <>
+              <button type="button" onClick={closeModal}>
+                Cancel
+              </button>
+              <button type="button" disabled={isMutating} onClick={() => void handleModalSave()}>
+                {isMutating ? 'Saving...' : 'Save assignments'}
+              </button>
+            </>
+          }
+        >
+          {selectedAgent === null ? (
+            <p className="meta-text">Select an agent first.</p>
+          ) : (
+            <div className="checklist-block">
+              {groups.map((group) => (
+                <label key={group.id} className="check-row">
+                  <input
+                    type="checkbox"
+                    checked={agentGroupDraft.includes(group.id)}
+                    onChange={(event) =>
+                      setAgentGroupDraft((current) =>
+                        event.target.checked
+                          ? [...new Set([...current, group.id])]
+                          : current.filter((value) => value !== group.id),
+                      )
+                    }
+                  />
+                  <span>
+                    <strong>{group.name}</strong> <code>{group.id}</code>
+                  </span>
+                </label>
+              ))}
+              {groups.length === 0 && <p className="meta-text">No groups available yet.</p>}
+            </div>
+          )}
         </ModalShell>
       )
     }
@@ -1698,6 +2259,13 @@ function App() {
           </button>
           <button
             type="button"
+            className={activeView === 'groups' ? 'menu-item active' : 'menu-item'}
+            onClick={() => setActiveView('groups')}
+          >
+            Groups
+          </button>
+          <button
+            type="button"
             className={activeView === 'policy' ? 'menu-item active' : 'menu-item'}
             onClick={() => setActiveView('policy')}
           >
@@ -1798,6 +2366,9 @@ function viewTitle(activeView: ActiveView): string {
   if (activeView === 'rules') {
     return 'Rules'
   }
+  if (activeView === 'groups') {
+    return 'Groups'
+  }
   if (activeView === 'policy') {
     return 'Generated Policy'
   }
@@ -1816,6 +2387,9 @@ function viewSubtitle(activeView: ActiveView, objectsScope: ObjectsScope): strin
   if (activeView === 'rules') {
     return 'Read rules in table format. Use toolbar actions to create, edit, or delete.'
   }
+  if (activeView === 'groups') {
+    return 'Manage groups and assign selected agents to groups.'
+  }
   if (activeView === 'policy') {
     return 'Latest generated policy from dry-run response.'
   }
@@ -1826,7 +2400,7 @@ function viewSubtitle(activeView: ActiveView, objectsScope: ObjectsScope): strin
 }
 
 function isFilterEnabled(activeView: ActiveView): boolean {
-  return activeView === 'objects' || activeView === 'rules' || activeView === 'audit'
+  return activeView === 'objects' || activeView === 'rules' || activeView === 'groups' || activeView === 'audit'
 }
 
 function viewFilterPlaceholder(activeView: ActiveView, objectsScope: ObjectsScope): string {
@@ -1837,6 +2411,9 @@ function viewFilterPlaceholder(activeView: ActiveView, objectsScope: ObjectsScop
   }
   if (activeView === 'rules') {
     return 'Filter rules...'
+  }
+  if (activeView === 'groups') {
+    return 'Filter groups or agents...'
   }
   return 'Filter events...'
 }
@@ -1908,6 +2485,14 @@ function normalizeServiceProtocol(raw: string): 'tcp' | 'udp' | 'icmp' | 'all' {
   return 'tcp'
 }
 
+function normalizeRuleTargetScope(raw: string | undefined): 'all' | 'group' | 'agent' {
+  const clean = (raw ?? '').trim().toLowerCase()
+  if (clean === 'group' || clean === 'agent') {
+    return clean
+  }
+  return 'all'
+}
+
 function matchesFilter(value: string, filter: string): boolean {
   if (filter === '') {
     return true
@@ -1920,6 +2505,38 @@ function formatObjectRef(ref: { type: string; value: string }): string {
     return ref.type
   }
   return `${ref.type}:${ref.value}`
+}
+
+function formatGroupNamesFromIDs(groupIDs: string[], groups: AgentGroup[]): string {
+  if (groupIDs.length === 0) {
+    return '-'
+  }
+  const byID = new Map(groups.map((group) => [group.id, group.name]))
+  return groupIDs
+    .map((groupID) => byID.get(groupID) ?? groupID)
+    .join(', ')
+}
+
+function formatRuleTarget(rule: Rule, groups: AgentGroup[]): string {
+  const scope = normalizeRuleTargetScope(rule.target_scope)
+  const ref = (rule.target_ref ?? '').trim()
+  if (scope === 'all') {
+    return 'all'
+  }
+  if (scope === 'group') {
+    if (ref === '') {
+      return 'group:?'
+    }
+    const name = groups.find((group) => group.id === ref)?.name
+    if (name !== undefined) {
+      return `group:${name}`
+    }
+    return `group:${ref}`
+  }
+  if (ref === '') {
+    return 'agent:?'
+  }
+  return `agent:${ref}`
 }
 
 function toUIErrorState(error: unknown): UIErrorState {

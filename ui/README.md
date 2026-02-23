@@ -46,7 +46,8 @@ Supported variables:
 The UI currently provides a working management interface:
 
 - token login/session flow
-- read-only pages (objects, rules, generated policy, diagnostics)
-- CRUD flows for network objects, service objects, and rules
+- read-only pages (objects, rules, groups/agents, generated policy, diagnostics)
+- CRUD flows for network objects, service objects, rules, and groups
+- agent-to-group assignment workflow
 - clear surfacing for lockout/conflict errors (`LOCKOUT_RISK_DETECTED`, reference conflicts)
 - client-side audit/events timeline for auth/read/write actions

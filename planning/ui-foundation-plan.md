@@ -37,5 +37,7 @@ ui/
 - [x] Token login/session storage and request auth injection
 - [x] Read-only pages for objects/rules/policy/diagnostics
 - [x] CRUD forms and refresh flows
+- [x] Group/agent management view and assignment flows
+- [x] Rule targeting UX (`all`, `group`, `agent`)
 - [x] Conflict/lockout error UX (`CONFLICT`, `LOCKOUT_RISK_DETECTED`)
 - [x] Audit/event timeline page

@@ -154,6 +154,12 @@
   padding: 0.85rem;
 }
 
+.groups-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.9rem;
+}
+
 .inline-tabs {
   display: flex;
   gap: 0.5rem;
@@ -220,6 +226,17 @@
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   gap: 0.7rem;
+}
+
+.checklist-block {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.check-row {
+  display: flex;
+  gap: 0.55rem;
+  align-items: center;
 }
 
 .full-span {
@@ -377,5 +394,9 @@ code {
     grid-auto-flow: column;
     grid-auto-columns: minmax(120px, 1fr);
     overflow: auto;
+  }
+
+  .groups-grid {
+    grid-template-columns: 1fr;
   }
 }

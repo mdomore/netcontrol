@@ -39,10 +39,27 @@ export interface Rule {
   table: string
   chain: string
   description?: string
+  target_scope?: string
+  target_ref?: string
   source: ObjectRef
   destination: ObjectRef
   service: ObjectRef
   action: string
+}
+
+export interface AgentGroup {
+  id: string
+  name: string
+  description?: string
+}
+
+export interface ManagedAgent {
+  id: string
+  hostname: string
+  organization_id: string
+  registered_at: string
+  last_seen_at: string
+  group_ids: string[]
 }
 
 export interface ValidationIssue {
@@ -110,6 +127,12 @@ export interface PolicyDiagnosticsResponse {
     skipped_service_object_ids: string[]
     final_service_objects: ServiceObject[]
     final_rules: Rule[]
+  }
+  targeting?: {
+    agent_group_ids: string[]
+    matched_rule_ids: string[]
+    skipped_rule_ids: string[]
+    scoped_rule_count: number
   }
   policy: Policy
   validation: ValidationSummary
