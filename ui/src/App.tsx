@@ -118,6 +118,7 @@ function App() {
   const [activeView, setActiveView] = useState<ActiveView>('objects')
   const [objectsScope, setObjectsScope] = useState<ObjectsScope>('network')
   const [modalState, setModalState] = useState<ModalState>(null)
+  const [viewFilter, setViewFilter] = useState('')
 
   const [networkObjects, setNetworkObjects] = useState<NetworkObject[]>([])
   const [serviceObjects, setServiceObjects] = useState<ServiceObject[]>([])
@@ -165,6 +166,69 @@ function App() {
     () => rules.find((item) => item.id === selectedRuleID) ?? null,
     [rules, selectedRuleID],
   )
+
+  const normalizedFilter = useMemo(
+    () => viewFilter.trim().toLowerCase(),
+    [viewFilter],
+  )
+
+  const filteredNetworkObjects = useMemo(() => {
+    if (normalizedFilter === '') {
+      return networkObjects
+    }
+    return networkObjects.filter((item) =>
+      matchesFilter(
+        `${item.name} ${item.type} ${item.values.join(' ')} ${item.description ?? ''}`,
+        normalizedFilter,
+      ),
+    )
+  }, [networkObjects, normalizedFilter])
+
+  const filteredServiceObjects = useMemo(() => {
+    if (normalizedFilter === '') {
+      return serviceObjects
+    }
+    return serviceObjects.filter((item) =>
+      matchesFilter(
+        `${item.name} ${item.protocol} ${item.ports.join(' ')} ${item.description ?? ''}`,
+        normalizedFilter,
+      ),
+    )
+  }, [serviceObjects, normalizedFilter])
+
+  const filteredRules = useMemo(() => {
+    if (normalizedFilter === '') {
+      return rules
+    }
+    return rules.filter((item) =>
+      matchesFilter(
+        `${item.priority} ${item.table} ${item.chain} ${formatObjectRef(item.source)} ${formatObjectRef(item.destination)} ${formatObjectRef(item.service)} ${item.action} ${item.description ?? ''}`,
+        normalizedFilter,
+      ),
+    )
+  }, [rules, normalizedFilter])
+
+  const filteredAuditEvents = useMemo(() => {
+    if (normalizedFilter === '') {
+      return auditEvents
+    }
+    return auditEvents.filter((event) =>
+      matchesFilter(
+        `${event.timestamp} ${event.category} ${event.action} ${event.status} ${event.code ?? ''} ${event.message}`,
+        normalizedFilter,
+      ),
+    )
+  }, [auditEvents, normalizedFilter])
+
+  const hasSelection = useMemo(() => {
+    if (activeView === 'objects') {
+      return objectsScope === 'network' ? selectedNetwork !== null : selectedService !== null
+    }
+    if (activeView === 'rules') {
+      return selectedRule !== null
+    }
+    return false
+  }, [activeView, objectsScope, selectedNetwork, selectedService, selectedRule])
 
   const addAuditEvent = useCallback((event: Omit<AuditEvent, 'id' | 'timestamp'>): void => {
     setAuditEvents((current) =>
@@ -353,6 +417,21 @@ function App() {
   useEffect(() => {
     writeAuditEvents(auditEvents)
   }, [auditEvents])
+
+  useEffect(() => {
+    if (modalState === null) {
+      return
+    }
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        setModalState(null)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [modalState])
 
   useEffect(() => {
     if (selectedNetworkID !== null && !networkObjects.some((item) => item.id === selectedNetworkID)) {
@@ -788,6 +867,12 @@ function App() {
     }
   }
 
+  function clearSelection(): void {
+    setSelectedNetworkID(null)
+    setSelectedServiceID(null)
+    setSelectedRuleID(null)
+  }
+
   function openEditModal(): void {
     setMutationError(null)
     setMutationSuccess(null)
@@ -919,14 +1004,17 @@ function App() {
     if (activeView === 'objects' || activeView === 'rules') {
       return (
         <>
-          <button type="button" onClick={openCreateModal}>
+          <button type="button" disabled={isMutating} onClick={openCreateModal}>
             Create
           </button>
-          <button type="button" onClick={openEditModal}>
+          <button type="button" disabled={isMutating || !hasSelection} onClick={openEditModal}>
             Edit selected
           </button>
-          <button type="button" onClick={openDeleteModal}>
+          <button type="button" disabled={isMutating || !hasSelection} onClick={openDeleteModal}>
             Delete selected
+          </button>
+          <button type="button" disabled={!hasSelection} onClick={clearSelection}>
+            Clear selection
           </button>
         </>
       )
@@ -958,11 +1046,15 @@ function App() {
             </tr>
           </thead>
           <tbody>
-            {networkObjects.map((item) => (
+            {filteredNetworkObjects.map((item) => (
               <tr
                 key={item.id}
                 className={selectedNetworkID === item.id ? 'row-selected' : ''}
                 onClick={() => setSelectedNetworkID(item.id)}
+                onDoubleClick={() => {
+                  startEditNetworkObject(item)
+                  setModalState({ kind: 'network-form', mode: 'edit' })
+                }}
               >
                 <td>{item.name}</td>
                 <td>{item.type}</td>
@@ -970,10 +1062,10 @@ function App() {
                 <td>{item.description ?? ''}</td>
               </tr>
             ))}
-            {networkObjects.length === 0 && (
+            {filteredNetworkObjects.length === 0 && (
               <tr>
                 <td colSpan={4} className="empty-cell">
-                  No network objects found.
+                  {normalizedFilter === '' ? 'No network objects found.' : 'No network objects match current filter.'}
                 </td>
               </tr>
             )}
@@ -992,11 +1084,15 @@ function App() {
           </tr>
         </thead>
         <tbody>
-          {serviceObjects.map((item) => (
+          {filteredServiceObjects.map((item) => (
             <tr
               key={item.id}
               className={selectedServiceID === item.id ? 'row-selected' : ''}
               onClick={() => setSelectedServiceID(item.id)}
+              onDoubleClick={() => {
+                startEditServiceObject(item)
+                setModalState({ kind: 'service-form', mode: 'edit' })
+              }}
             >
               <td>{item.name}</td>
               <td>{item.protocol}</td>
@@ -1004,10 +1100,10 @@ function App() {
               <td>{item.description ?? ''}</td>
             </tr>
           ))}
-          {serviceObjects.length === 0 && (
+          {filteredServiceObjects.length === 0 && (
             <tr>
               <td colSpan={4} className="empty-cell">
-                No service objects found.
+                {normalizedFilter === '' ? 'No service objects found.' : 'No service objects match current filter.'}
               </td>
             </tr>
           )}
@@ -1026,14 +1122,14 @@ function App() {
               className={objectsScope === 'network' ? 'inline-tab active' : 'inline-tab'}
               onClick={() => setObjectsScope('network')}
             >
-              Network objects ({networkObjects.length})
+              Network objects ({filteredNetworkObjects.length}/{networkObjects.length})
             </button>
             <button
               type="button"
               className={objectsScope === 'service' ? 'inline-tab active' : 'inline-tab'}
               onClick={() => setObjectsScope('service')}
             >
-              Service objects ({serviceObjects.length})
+              Service objects ({filteredServiceObjects.length}/{serviceObjects.length})
             </button>
           </div>
           {renderObjectsContent()}
@@ -1043,6 +1139,9 @@ function App() {
     if (activeView === 'rules') {
       return (
         <section className="content-panel">
+          <p className="meta-text">
+            Showing {filteredRules.length} of {rules.length} rules.
+          </p>
           <table className="data-table">
             <thead>
               <tr>
@@ -1055,11 +1154,15 @@ function App() {
               </tr>
             </thead>
             <tbody>
-              {rules.map((item) => (
+              {filteredRules.map((item) => (
                 <tr
                   key={item.id}
                   className={selectedRuleID === item.id ? 'row-selected' : ''}
                   onClick={() => setSelectedRuleID(item.id)}
+                  onDoubleClick={() => {
+                    startEditRule(item)
+                    setModalState({ kind: 'rule-form', mode: 'edit' })
+                  }}
                 >
                   <td>{item.priority}</td>
                   <td>{item.chain}</td>
@@ -1069,10 +1172,10 @@ function App() {
                   <td>{item.action}</td>
                 </tr>
               ))}
-              {rules.length === 0 && (
+              {filteredRules.length === 0 && (
                 <tr>
                   <td colSpan={6} className="empty-cell">
-                    No rules found.
+                    {normalizedFilter === '' ? 'No rules found.' : 'No rules match current filter.'}
                   </td>
                 </tr>
               )}
@@ -1113,6 +1216,9 @@ function App() {
     }
     return (
       <section className="content-panel">
+        <p className="meta-text">
+          Showing {filteredAuditEvents.length} of {auditEvents.length} events.
+        </p>
         <table className="data-table">
           <thead>
             <tr>
@@ -1124,7 +1230,7 @@ function App() {
             </tr>
           </thead>
           <tbody>
-            {auditEvents.map((event) => (
+            {filteredAuditEvents.map((event) => (
               <tr key={event.id}>
                 <td>{event.timestamp}</td>
                 <td>{event.category}</td>
@@ -1136,10 +1242,10 @@ function App() {
                 </td>
               </tr>
             ))}
-            {auditEvents.length === 0 && (
+            {filteredAuditEvents.length === 0 && (
               <tr>
                 <td colSpan={5} className="empty-cell">
-                  No events recorded yet.
+                  {normalizedFilter === '' ? 'No events recorded yet.' : 'No events match current filter.'}
                 </td>
               </tr>
             )}
@@ -1619,7 +1725,17 @@ function App() {
               <h2>{viewTitle(activeView)}</h2>
               <p>{viewSubtitle(activeView, objectsScope)}</p>
             </div>
-            <div className="main-toolbar">{renderViewActions()}</div>
+            <div className="main-toolbar">
+              {isFilterEnabled(activeView) && (
+                <input
+                  className="toolbar-filter"
+                  value={viewFilter}
+                  onChange={(event) => setViewFilter(event.target.value)}
+                  placeholder={viewFilterPlaceholder(activeView, objectsScope)}
+                />
+              )}
+              {renderViewActions()}
+            </div>
           </div>
 
           {readOnlyError !== null && (
@@ -1709,6 +1825,22 @@ function viewSubtitle(activeView: ActiveView, objectsScope: ObjectsScope): strin
   return 'Client-side timeline of auth, read, and write operations.'
 }
 
+function isFilterEnabled(activeView: ActiveView): boolean {
+  return activeView === 'objects' || activeView === 'rules' || activeView === 'audit'
+}
+
+function viewFilterPlaceholder(activeView: ActiveView, objectsScope: ObjectsScope): string {
+  if (activeView === 'objects') {
+    return objectsScope === 'network'
+      ? 'Filter network objects...'
+      : 'Filter service objects...'
+  }
+  if (activeView === 'rules') {
+    return 'Filter rules...'
+  }
+  return 'Filter events...'
+}
+
 function useStateStoredSession(): [
   UIAuthSession | null,
   Dispatch<SetStateAction<UIAuthSession | null>>,
@@ -1774,6 +1906,13 @@ function normalizeServiceProtocol(raw: string): 'tcp' | 'udp' | 'icmp' | 'all' {
     return raw
   }
   return 'tcp'
+}
+
+function matchesFilter(value: string, filter: string): boolean {
+  if (filter === '') {
+    return true
+  }
+  return value.toLowerCase().includes(filter)
 }
 
 function formatObjectRef(ref: { type: string; value: string }): string {
