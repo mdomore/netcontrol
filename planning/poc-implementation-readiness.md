@@ -41,6 +41,7 @@ This document is the current POC status snapshot (updated after implementation w
 - [x] Basic operational support:
   - agent systemd template (`deploy/systemd/`)
   - improved apply lifecycle logs
+  - POC operations runbook (`planning/poc-operations-runbook.md`)
 - [x] UI management interface:
   - token login/session flow for management API usage
   - read-only views for objects, rules, generated policy, diagnostics

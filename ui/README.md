@@ -14,6 +14,14 @@ npm install
 npm run dev
 ```
 
+Remote access from another device (Control Plane host IP):
+
+```bash
+cd ui
+VITE_NETCONTROL_API_BASE_URL=http://<control-plane-mgmt-ip>:8080 \
+npm run dev -- --host 0.0.0.0 --port 5173
+```
+
 Build check:
 
 ```bash

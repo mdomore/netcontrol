@@ -60,7 +60,8 @@ All architectural specifications are located in the [`architecture/`](./architec
 
 See the [Architecture Documentation Index](./architecture/README.md) for a complete overview.
 
-Additional implementation planning notes are in [`planning/`](./planning/README.md).
+Additional implementation planning notes are in [`planning/`](./planning/README.md), including:
+- [POC Operations Runbook](./planning/poc-operations-runbook.md) for registration/reconnect troubleshooting and remote UI startup.
 
 ## Project Status
 

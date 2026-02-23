@@ -65,7 +65,14 @@ func NewServer(cfg Config) (*Server, error) {
 }
 
 func (s *Server) Handler() http.Handler {
-	return s.mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		applyCORSHeaders(w, r)
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		s.mux.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) Close() error {
@@ -86,6 +93,16 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/v1/config/dry-run", s.handleConfigDryRun)
 	s.mux.HandleFunc("/v1/status/report", s.handleStatusReport)
 	s.mux.HandleFunc("/api/organizations/", s.handleManagementAPI)
+}
+
+func applyCORSHeaders(w http.ResponseWriter, r *http.Request) {
+	if strings.TrimSpace(r.Header.Get("Origin")) == "" {
+		return
+	}
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-API-Key")
+	w.Header().Set("Access-Control-Max-Age", "600")
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
