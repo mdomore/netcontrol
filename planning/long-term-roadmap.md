@@ -96,6 +96,23 @@ Goal: safely handle multiple users changing objects/rules/policies at the same t
 - Prefer optimistic versioning first (scales better than heavy locking).
 - Combine with Git versioning and audit trail for full traceability.
 
+## Priority G - Multi-vendor router ACL management
+
+Goal: extend NetControl intent to network-device ACLs (router/switch) across vendors while keeping safety controls.
+
+- [ ] Define a vendor-neutral ACL intent model linked to NetControl objects/services/groups
+- [ ] Build adapter framework to compile intent to vendor-specific ACL syntax/order
+- [ ] Start with two vendor backends (for example: Cisco IOS-XE and Juniper Junos)
+- [ ] Add pre-change validation (shadowing/order conflicts, platform limits, unsupported constructs)
+- [ ] Add staged rollout with canary targets and automatic rollback on failure
+- [ ] Add drift detection between intended ACL state and device running config
+- [ ] Add credential scoping/rotation guidance and per-device audit events
+- [ ] Document clear boundaries vs firewall features (L3/L4 ACL focus)
+
+### Notes
+- Treat this as long-term and incremental; multi-vendor parity takes time.
+- Prefer read/simulate first, then controlled write in production environments.
+
 ## Suggested delivery order
 
 1. Git config versioning foundation (audit + rollback)
@@ -104,7 +121,8 @@ Goal: safely handle multiple users changing objects/rules/policies at the same t
 4. Terraform modules for repeatable environment provisioning
 5. LLM + MCP read-only integration
 6. Simple user-facing audit and reporting features
-7. Optional GitOps flow (PR-driven policy promotion + approved LLM proposals)
+7. Multi-vendor router ACL management foundation
+8. Optional GitOps flow (PR-driven policy promotion + approved LLM proposals)
 
 ## Out of scope for current POC
 

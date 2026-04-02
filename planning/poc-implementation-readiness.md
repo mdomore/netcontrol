@@ -111,6 +111,12 @@ This document is the current POC status snapshot (updated after implementation w
 - [ ] Add smoke/integration test script for multi-agent scenarios
 - [ ] Add backup/restore procedure doc for SQLite DB
 
+## Mid-term features (after POC stabilization)
+- [ ] Publish an Ansible collection (`netcontrol.core`) with idempotent modules for:
+  - network objects, service objects, rules
+  - groups and agent memberships
+  - pre-flight validate and dry-run operations
+
 ## 5) Infrastructure guidance for near-term work
 
 - Keep local VM workflow for rapid iteration.
